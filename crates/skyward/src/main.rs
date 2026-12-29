@@ -799,6 +799,10 @@ fn recovery() -> Result<()> {
         std::fs::set_permissions(skyward_sys::RUN, std::fs::Permissions::from_mode(0o755))
             .with_context(|| format!("open {} to the recovery's other users", skyward_sys::RUN))?;
         skyward_sys::keep_log(Path::new(skyward_sys::LOG))?;
+        // Some stock recoveries name the partition links only under
+        // /dev/block/bootdevice; the recovery reads them all under
+        // /dev/block/by-name, as the boot control block is read next.
+        skyward_block::ensure_by_name().context("make the partition links reachable")?;
         // adb is on unless its switch was turned off: with no settings kept,
         // or none that can be read, a computer can still look into the
         // phone. Turned off, adbd is never started, as init starts it only

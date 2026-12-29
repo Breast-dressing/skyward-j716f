@@ -48,6 +48,10 @@ enum Cmd {
         /// phone or a full update package holds it, ending in its AVB footer.
         #[arg(long)]
         stock: PathBuf,
+        /// The kernel to put in place of the stock recovery's own, such as
+        /// one built from a device's own kernel source.
+        #[arg(long)]
+        kernel: Option<PathBuf>,
         /// Skyward built for the device (aarch64-linux-android).
         #[arg(long)]
         binary: PathBuf,
@@ -68,6 +72,12 @@ enum Cmd {
         /// The monospaced typeface's licence, which goes with it.
         #[arg(long)]
         mono_license: PathBuf,
+        /// A file to add to the ramdisk, as RAMDISK_PATH=HOST_PATH, such as
+        /// a firmware the phone's drivers ask for before their partitions are
+        /// mounted. The file is root's regular file with mode 0644; a path
+        /// already in the ramdisk is refused.
+        #[arg(long = "add")]
+        add: Vec<String>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -125,9 +135,10 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
+        Cmd::Recovery { stock, kernel, binary, system_init, config, font, mono, mono_license, add, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
+            let gzip = img.ramdisk.starts_with(&[0x1f, 0x8b]);
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
@@ -136,6 +147,9 @@ fn main() -> Result<()> {
             }
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
             skyward_config::DeviceConfig::load(&config)?;
+            if let Some(kernel) = &kernel {
+                img.kernel = read(kernel)?;
+            }
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks
             // among its programs, and its unzip there too, a link to ziptool
@@ -155,6 +169,11 @@ fn main() -> Result<()> {
                 rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
             }
             rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
+            for file in &add {
+                let (into, from) = file.split_once('=').with_context(|| format!("{file} is not RAMDISK_PATH=HOST_PATH"))?;
+                ensure!(!into.is_empty() && !into.starts_with('/'), "{into} is not a path in the ramdisk");
+                rd.add(into, 0o644, read(&PathBuf::from(from))?)?;
+            }
             // On an unlocked device adbd keeps root when ro.secure is 0 and
             // lets any computer in without authorization when ro.adb.secure is
             // 0; init lets a later line of a property file override an earlier
@@ -168,7 +187,7 @@ fn main() -> Result<()> {
             let mut props = without(stock_props, &BUILD_VERSION);
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
             rd.replace(paths::PROP_DEFAULT, props)?;
-            img.ramdisk = rd.encode()?;
+            img.ramdisk = if gzip { rd.encode_gzip()? } else { rd.encode()? };
             let bytes = img.to_bytes()?;
             // The bootloader holds the rollback index of each partition
             // against the one stored on the phone: the stock recovery set

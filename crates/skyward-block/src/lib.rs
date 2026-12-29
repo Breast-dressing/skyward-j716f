@@ -16,6 +16,36 @@ pub mod usb;
 
 pub const BY_NAME: &str = "/dev/block/by-name";
 
+/// Make sure the partition links Skyward reads are where it reads them.
+///
+/// A stock recovery usually leaves `/dev/block/by-name`, or makes the
+/// `bootdevice` link whose `by-name` folder holds the same links, as the
+/// phone's own scripts name it. A recovery that makes only the latter
+/// leaves this program without the folder every partition is found in, so
+/// the link is made from the first `by-name` folder there is.
+pub fn ensure_by_name() -> Result<()> {
+    if fs::symlink_metadata(BY_NAME).is_ok() {
+        return Ok(());
+    }
+    let mut candidates = vec![PathBuf::from("/dev/block/bootdevice/by-name")];
+    if let Ok(platforms) = fs::read_dir("/dev/block/platform") {
+        for platform in platforms.flatten() {
+            if let Ok(socs) = fs::read_dir(platform.path()) {
+                for soc in socs.flatten() {
+                    candidates.push(soc.path().join("by-name"));
+                }
+            }
+        }
+    }
+    for candidate in &candidates {
+        if candidate.is_dir() {
+            return std::os::unix::fs::symlink(candidate, BY_NAME)
+                .with_context(|| format!("link {BY_NAME} to {}", candidate.display()));
+        }
+    }
+    anyhow::bail!("{BY_NAME} is absent and no bootdevice by-name folder is here")
+}
+
 /// A bootloader parameter such as `androidboot.slot_suffix`, from bootconfig
 /// or, on kernels without it, the command line. Root tools can rewrite the
 /// matching `ro.boot.*` properties; these files come from the kernel.

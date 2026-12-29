@@ -50,10 +50,15 @@ pub struct Ramdisk {
 
 impl Ramdisk {
     /// Unpack an LZ4 (legacy framing) compressed newc archive, as Android
-    /// boot images carry.
+    /// boot images of recent releases carry, or a gzip one, as those of
+    /// older releases do.
     pub fn decode(compressed: &[u8]) -> Result<Self> {
         let mut cpio = Vec::new();
-        lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
+        if compressed.starts_with(&[0x1f, 0x8b]) {
+            flate2::read::MultiGzDecoder::new(compressed).read_to_end(&mut cpio).context("gzip decode")?;
+        } else {
+            lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
+        }
         let mut entries = Vec::new();
         let mut rest = Cursor::new(cpio.as_slice());
         loop {
@@ -85,6 +90,15 @@ impl Ramdisk {
     /// unpacker reads no other LZ4 framing) at its highest compression.
     pub fn encode(&self) -> Result<Vec<u8>> {
         lz4_tool(&self.archive()?)
+    }
+
+    /// Pack as a newc archive compressed with gzip, the framing recoveries
+    /// of older Android releases carry their ramdisks in, and one their
+    /// kernels unpack even where LZ4 framing is not built in.
+    pub fn encode_gzip(&self) -> Result<Vec<u8>> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gz.write_all(&self.archive()?).context("gzip the ramdisk")?;
+        gz.finish().context("gzip the ramdisk")
     }
 
     /// Pack as a newc archive, uncompressed.

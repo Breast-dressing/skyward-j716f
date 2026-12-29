@@ -1,0 +1,185 @@
+name: J716F recovery
+
+# The J716F's recovery is the stock ZUI 15 recovery rebuilt with Skyward's
+# service, on an Image built from the 4.19.325-5.15bpf kernel. A push and a
+# hand run build and keep the image as an artifact; a tag starting with
+# j716f- publishes it as a release.
+on:
+  push:
+    branches: ["main"]
+    tags: ["j716f-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  KERNEL_SHA: cb79bc04f0c65a608ad25e0a08f8fe68818fd0d1
+  STOCK_TAG: stock-recovery-zui-15.0.485
+  STOCK_ASSET: j716f-recovery-zui-15.0.485.img.xz
+  STOCK_ARCHIVE_SHA256: 0750bcf270a3ade680289062db779180715410208cd6e4763500a10e46142485
+  STOCK_RECOVERY_SHA256: 596d19f2607890f7d0a864713367c7fdd920a9cf2807e724801a59d5366e4d72
+
+jobs:
+  check:
+    name: Lint and test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Lint what runs on the computer
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace
+
+  tools:
+    name: Build Skyward and the packer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Build the recovery service for the phone
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+      # It runs as a second system's first program, before any library is
+      # there to load.
+      - name: Build the second system's first program, static
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
+      - name: Build the packer
+        run: cargo build --locked --release -p skyward-pack
+      - name: Gather them
+        run: |
+          mkdir tools
+          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
+          cp target/system-init/aarch64-linux-android/release/system-init tools/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tools
+          path: tools/
+          if-no-files-found: error
+          retention-days: 1
+
+  kernel:
+    name: Build the 4.19.325-5.15bpf kernel
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: Breast-dressing/sm8250
+          ref: cb79bc04f0c65a608ad25e0a08f8fe68818fd0d1
+          path: kernel
+          fetch-depth: 1
+      - name: Use a cached build of this kernel
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: dist
+          key: j716f-kernel-${{ env.KERNEL_SHA }}
+      - name: Build the kernel
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash ci/build-kernel.sh kernel "$GITHUB_WORKSPACE/dist"
+      - name: Check the kernel
+        run: |
+          test -f dist/Image
+          (cd dist && sha256sum -c SHA256SUMS)
+          grep -aFq 'Linux version 4.19.325-perf' dist/Image
+          cat dist/kernelrelease dist/revision
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  recovery:
+    name: Pack the J716F recovery
+    needs: [tools, kernel]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools
+          path: tools
+      - uses: actions/download-artifact@v8
+        with:
+          name: kernel
+          path: dist
+      - name: Fetch the stock recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir stock
+          gh release download "$STOCK_TAG" --pattern "$STOCK_ASSET" --dir stock
+          echo "$STOCK_ARCHIVE_SHA256  stock/$STOCK_ASSET" | sha256sum --check
+          xz -dc "stock/$STOCK_ASSET" > stock/recovery.img
+          echo "$STOCK_RECOVERY_SHA256  stock/recovery.img" | sha256sum --check
+      - name: Pack the recovery
+        id: pack
+        run: |
+          chmod +x tools/skyward tools/skyward-pack
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="j716f-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"; fi
+          name="skyward-$version"
+          mkdir out
+          tools/skyward-pack recovery --stock stock/recovery.img --kernel dist/Image \
+            --binary tools/skyward --system-init tools/system-init --config devices/j716f.toml \
+            --add 'lib/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
+            --add 'lib/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
+            --add 'system/etc/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
+            --add 'system/etc/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
+            --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
+          python3 j716f/verify_image.py "out/$name.img" dist/Image stock/recovery.img
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Zip the image
+        working-directory: out
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+        run: |
+          zip -9 "$NAME.zip" "$NAME.img"
+          sha256sum "$NAME.img" "$NAME.zip" > "$NAME.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: j716f
+          path: |
+            out/${{ steps.pack.outputs.name }}.zip
+            out/${{ steps.pack.outputs.name }}.sha256
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: j716f-image
+          path: out/${{ steps.pack.outputs.name }}.img
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish the release
+    if: github.ref_type == 'tag'
+    needs: [recovery]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: j716f
+          path: images
+      - name: Sum the zips
+        working-directory: images
+        run: sha256sum -- *.zip > SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file J716F.md images/*.zip images/SHA256SUMS
