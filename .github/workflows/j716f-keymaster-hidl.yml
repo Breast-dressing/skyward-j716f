@@ -37,8 +37,9 @@ jobs:
           bash j716f/build-keymaster-hidl.sh \
             "twrp/$TWRP_ASSET" target/release/skyward-pack out
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: keymaster-hidl
-          path: out/libj716f_keymaster_hidl.so
+          path: out/
           if-no-files-found: error
           retention-days: 7

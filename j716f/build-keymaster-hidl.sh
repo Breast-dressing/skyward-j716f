@@ -130,6 +130,11 @@ cxx_flags=(
     -idirafter "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/c++/v1"
 )
 
+# Keep the generated headers beside the library for diagnostics and so a
+# changed HIDL source can be compared with what was compiled.
+mkdir -p "$out/generated"
+cp -r "$gen"/. "$out/generated"/
+
 "$cxx" -std=c++17 -O2 -fPIC -shared \
     "${cxx_flags[@]}" \
     -Wl,-soname,libj716f_keymaster_hidl.so \
