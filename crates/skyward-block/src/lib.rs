@@ -24,8 +24,16 @@ pub const BY_NAME: &str = "/dev/block/by-name";
 /// leaves this program without the folder every partition is found in, so
 /// the link is made from the first `by-name` folder there is.
 pub fn ensure_by_name() -> Result<()> {
-    if fs::symlink_metadata(BY_NAME).is_ok() {
+    if fs::metadata(BY_NAME).is_ok_and(|m| m.is_dir()) {
         return Ok(());
+    }
+    // A link that is there with nothing behind it, or a file where the
+    // folder goes, is taken away before the folder is linked anew.
+    if let Ok(entry) = fs::symlink_metadata(BY_NAME) {
+        if entry.is_dir() {
+            return Ok(());
+        }
+        fs::remove_file(BY_NAME).with_context(|| format!("remove {BY_NAME}"))?;
     }
     let mut candidates = vec![PathBuf::from("/dev/block/bootdevice/by-name")];
     if let Ok(platforms) = fs::read_dir("/dev/block/platform") {

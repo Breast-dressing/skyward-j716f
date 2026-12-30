@@ -18,7 +18,7 @@ STOCK_RECOVERY_SHA256 = "596d19f2607890f7d0a864713367c7fdd920a9cf2807e724801a59d
 
 
 def align(n):
-    return (n + PAGE - 1) & ~PAGE
+    return (n + PAGE - 1) & ~(PAGE - 1)
 
 
 def pad4(n):
@@ -62,38 +62,50 @@ def main():
     if len(raw) != PARTITION:
         fail(f"the image is {len(raw)} bytes, not the {PARTITION}-byte partition")
 
-    # The version 2 header: kernel, ramdisk, second, dtbo, dtb.
+    # The version 2 header points at the recovery DTBO, which lies after the
+    # second bootloader and before the DTB.
     if raw[:8] != b"ANDROID!":
         fail("no ANDROID! magic")
     if struct.unpack_from("<I", raw, 40)[0] != 2:
         fail("not a boot header version 2 image")
-    sizes = [struct.unpack_from("<I", raw, at)[0] for at in (8, 16, 24, 1632, 1648)]
-    ks, rs, ss, ds, dts = sizes
     if struct.unpack_from("<I", raw, 36)[0] != PAGE:
         fail("not a 4096-byte page image")
+    ks, rs, ss = (struct.unpack_from("<I", raw, at)[0] for at in (8, 16, 24))
+    rdts, rdoff, dts = struct.unpack_from("<I", raw, 1632)[0], struct.unpack_from("<Q", raw, 1636)[0], struct.unpack_from("<I", raw, 1648)[0]
 
-    parts = []
-    at = PAGE
-    for size in sizes:
-        parts.append(raw[at:at + size])
-        at += align(size)
-    got_kernel, got_ramdisk, got_second, got_dtbo, got_dtb = parts
+    kernel_at = PAGE
+    ramdisk_at = kernel_at + align(ks)
+    second_at = ramdisk_at + align(rs)
+    dtbo_at = second_at + align(ss)
+    dtb_at = dtbo_at + align(rdts)
+    at = dtb_at + align(dts)
+    got_kernel = raw[kernel_at:kernel_at + ks]
+    got_ramdisk = raw[ramdisk_at:ramdisk_at + rs]
+    got_second = raw[second_at:second_at + ss]
+    got_dtbo = raw[dtbo_at:dtbo_at + rdts]
+    got_dtb = raw[dtb_at:dtb_at + dts]
+    if rdoff != dtbo_at:
+        fail(f"the header points at the recovery DTBO at {rdoff}, not {dtbo_at}")
     if got_kernel != kernel_raw:
         fail("the kernel is not the one built from 4.19.325-5.15bpf")
     if b"Linux version 4.19.325-perf" not in got_kernel:
         fail("the kernel does not name 4.19.325-perf")
 
-    # The DTB is the stock recovery's own, four kona boards and all.
-    stock_sizes = [struct.unpack_from("<I", stock_raw, at)[0] for at in (8, 16, 24, 1632, 1648)]
-    stock_dtb_at = PAGE + sum(align(s) for s in stock_sizes[:4])
-    if got_dtb != stock_raw[stock_dtb_at:stock_dtb_at + stock_sizes[4]]:
+    # The recovery DTBO and the DTB are the stock recovery's own.
+    sks, srs, sss = (struct.unpack_from("<I", stock_raw, at)[0] for at in (8, 16, 24))
+    srdts, sdts = struct.unpack_from("<I", stock_raw, 1632)[0], struct.unpack_from("<I", stock_raw, 1648)[0]
+    sdtbo_at = PAGE + align(sks) + align(srs) + align(sss)
+    sdtb_at = sdtbo_at + align(srdts)
+    if got_dtbo != stock_raw[sdtbo_at:sdtbo_at + srdts]:
+        fail("the recovery DTBO is not the stock recovery's")
+    if got_dtb != stock_raw[sdtb_at:sdtb_at + sdts]:
         fail("the DTB is not the stock recovery's")
-    if ss or ds:
-        fail("the second bootloader and recovery DTBO should be empty")
+    if got_second:
+        fail("the second bootloader is not empty")
 
     # The header ID is SHA-1 over every section and its size.
     ident = hashlib.sha1()
-    for part in parts:
+    for part in (got_kernel, got_ramdisk, got_second, got_dtbo, got_dtb):
         ident.update(part)
         ident.update(struct.pack("<I", len(part)))
     if raw[576:596] != ident.digest():
@@ -147,7 +159,7 @@ def main():
         if not (mode & 0o170000 == 0o120000 and data == b"recovery"):
             fail(f"system/bin/{command} is not a link to recovery")
 
-    print(f"OK: {image} ({len(raw)} bytes, kernel {ks}, ramdisk {rs}, dtb {dts})")
+    print(f"OK: {image} ({len(raw)} bytes, kernel {ks}, ramdisk {rs}, dtbo {rdts}, dtb {dts})")
     print(f"sha256 {hashlib.sha256(raw).hexdigest()}")
     print(f"kernel sha256 {hashlib.sha256(got_kernel).hexdigest()}")
 

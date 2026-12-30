@@ -148,9 +148,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: j716f
-          path: |
-            out/${{ steps.pack.outputs.name }}.zip
-            out/${{ steps.pack.outputs.name }}.sha256
+          path: out/${{ steps.pack.outputs.name }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 14

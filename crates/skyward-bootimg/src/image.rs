@@ -92,15 +92,19 @@ impl BootImage {
             Header::V0(header) => {
                 let mut header = header.clone();
                 ensure!(header.header_version() == 2, "header version {} has no DTB to build a recovery on", header.header_version());
-                let HeaderV0Versioned::V2 { recovery_dtbo_size, dtb_size, .. } = &mut header.versioned else { unreachable!() };
+                let page = usize::try_from(header.page_size).context("page size")?;
+                ensure!(page != 0 && page.is_power_of_two(), "page size {page} is not a power of two");
+                // The header points at the recovery DTBO from the start of
+                // the image; it moves when the kernel or ramdisk do.
+                let dtbo_at = page + up_to(self.kernel.len(), page) + up_to(self.ramdisk.len(), page) + up_to(self.second.len(), page);
+                let HeaderV0Versioned::V2 { recovery_dtbo_size, recovery_dtbo_addr, dtb_size, .. } = &mut header.versioned else { unreachable!() };
                 header.kernel_size = u32::try_from(self.kernel.len()).context("kernel size")?;
                 header.ramdisk_size = u32::try_from(self.ramdisk.len()).context("ramdisk size")?;
                 header.second_bootloader_size = u32::try_from(self.second.len()).context("second bootloader size")?;
                 *recovery_dtbo_size = u32::try_from(self.recovery_dtbo.len()).context("recovery DTBO size")?;
+                *recovery_dtbo_addr = u64::try_from(dtbo_at).context("recovery DTBO offset")?;
                 *dtb_size = u32::try_from(self.dtb.len()).context("DTB size")?;
                 header.hash_digest = v0_id(&self.kernel, &self.ramdisk, &self.second, &self.recovery_dtbo, &self.dtb)?;
-                let page = usize::try_from(header.page_size).context("page size")?;
-                ensure!(page != 0 && page.is_power_of_two(), "page size {page} is not a power of two");
                 Header::V0(header).write(&mut out).context("write header")?;
                 pad(&mut out, page);
                 out.extend_from_slice(&self.kernel);
@@ -121,4 +125,8 @@ impl BootImage {
 
 fn pad(out: &mut Vec<u8>, page: usize) {
     out.resize(out.len().div_ceil(page) * page, 0);
+}
+
+fn up_to(len: usize, page: usize) -> usize {
+    len.div_ceil(page) * page
 }
