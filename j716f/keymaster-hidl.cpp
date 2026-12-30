@@ -167,11 +167,8 @@ bool decrypt_gcm(const sp<KMV41::IKeymasterDevice>& device, const std::vector<ui
     mark_stage("gcm: begin ok");
 
     // The service may consume the input in more than one update.  Give it the
-    // rest until it has taken everything, and collect every output chunk.  An
-    // implementation that does not consume the final bytes leaves them to
-    // finish, as Keystore2's km_compat does with an update buffer.
+    // rest until it has taken everything, and collect every output chunk.
     size_t at = 0;
-    std::vector<uint8_t> pending;
     while (at < body_len) {
         mark_stage("gcm: update");
         uint32_t consumed = 0;
@@ -195,9 +192,10 @@ bool decrypt_gcm(const sp<KMV41::IKeymasterDevice>& device, const std::vector<ui
             return false;
         }
         if (consumed == 0) {
-            pending.assign(body + at, body + body_len);
-            at = body_len;
-            break;
+            mark_stage("gcm: abort after no progress");
+            *error = ErrorCode::UNKNOWN_ERROR;
+            device->abort(handle);
+            return false;
         }
         if (consumed > body_len - at) {
             mark_stage("gcm: update overran");
@@ -211,11 +209,8 @@ bool decrypt_gcm(const sp<KMV41::IKeymasterDevice>& device, const std::vector<ui
     ErrorCode fec = ErrorCode::UNKNOWN_ERROR;
     HardwareAuthToken no_auth{};
     VerificationToken no_verify{};
-    hidl_vec<uint8_t> finish_input;
-    finish_input.resize(pending.size());
-    if (!pending.empty()) std::memcpy(finish_input.data(), pending.data(), pending.size());
     mark_stage("gcm: finish");
-    auto fret = device->finish(handle, hidl_vec<KeyParameter>{}, finish_input,
+    auto fret = device->finish(handle, hidl_vec<KeyParameter>{}, hidl_vec<uint8_t>{},
                                hidl_vec<uint8_t>{}, no_auth, no_verify,
                                [&](ErrorCode e, const hidl_vec<KeyParameter>&,
                                    const hidl_vec<uint8_t>& out) {
