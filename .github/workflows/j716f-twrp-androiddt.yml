@@ -41,11 +41,21 @@ jobs:
         run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
       - name: Build the packer
         run: cargo build --locked --release -p skyward-pack
+      - name: Fetch the TWRP reference image for the HIDL bridge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir twrp
+          gh release download "$TWRP_TAG" --pattern "$TWRP_ASSET" --dir twrp
+          echo "$TWRP_SHA256  twrp/$TWRP_ASSET" | sha256sum --check
+      - name: Build the HIDL Keymaster 4.1 bridge
+        run: bash j716f/build-keymaster-hidl.sh "twrp/$TWRP_ASSET" target/release/skyward-pack out-keymaster
       - name: Gather them
         run: |
           mkdir tools
           cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
           cp target/system-init/aarch64-linux-android/release/system-init tools/
+          cp out-keymaster/libj716f_keymaster_hidl.so tools/
       - uses: actions/upload-artifact@v7
         with:
           name: tools
@@ -167,6 +177,7 @@ jobs:
             --add 'vendor/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
             --add 'vendor/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
             --add 'system/etc/init/j716f-debug.rc=j716f/debug-adb.rc' \
+            --add 'system/lib64/libj716f_keymaster_hidl.so=tools/libj716f_keymaster_hidl.so' \
             --add 'init.recovery.service.rc=j716f/init.recovery.service.rc' \
             --prop skyward.force_adb=1 \
             --font out/MiSansVF-subset.ttf --mono resources/fonts/KirkMono-Regular.ttf \
