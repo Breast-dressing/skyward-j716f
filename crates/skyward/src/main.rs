@@ -558,6 +558,12 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     skyward_sys::kmsg(&format!("{nodes} device nodes given the owner their phone describes"))?;
     let props = skyward_info::installed_props(slot)?;
     adopt_installed_version(&props)?;
+    if let Ok(stage) = std::fs::read_to_string("/metadata/skyward-data-stage") {
+        let stage = stage.trim();
+        if !stage.is_empty() {
+            skyward_sys::kmsg(&format!("the last try at the data partition stopped at: {stage}"))?;
+        }
+    }
     // Without logd the phone's own programs still run, and only what they
     // log is lost, so why it did not start goes to the kernel log.
     if let Some(logd) = &cfg.logd

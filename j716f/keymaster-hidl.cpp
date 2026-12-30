@@ -20,7 +20,9 @@
 #include <cstring>
 #include <cstdlib>
 #include <exception>
+#include <fcntl.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 using android::hardware::hidl_vec;
@@ -34,6 +36,24 @@ constexpr size_t kKeyBlobPrefixSize = 8;
 constexpr size_t kErrLen = 512;
 constexpr uint32_t kMacLength = 128;
 const char kKeyBlobMagic[7] = {'p', 'K', 'M', 'b', 'l', 'o', 'b'};
+const char kStageFile[] = "/metadata/skyward-data-stage";
+
+// Leave the step at which the key work stands on the unencrypted metadata
+// partition.  A secure-world reset may reboot the tablet before a userspace
+// log is written; the next recovery start prints this line in its log.
+void mark_stage(const char* stage) {
+    int fd = ::open(kStageFile, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    const char* p = stage;
+    size_t left = std::strlen(stage);
+    while (left > 0) {
+        ssize_t n = ::write(fd, p, left);
+        if (n <= 0) break;
+        p += n;
+        left -= static_cast<size_t>(n);
+    }
+    ::close(fd);
+}
 
 struct PrefixResult {
     std::vector<uint8_t> blob;
@@ -128,24 +148,32 @@ bool decrypt_gcm(const sp<KMV41::IKeymasterDevice>& device, const std::vector<ui
 
     ErrorCode ec = ErrorCode::UNKNOWN_ERROR;
     uint64_t handle = 0;
+    mark_stage("gcm: begin");
     auto ret = device->begin(KeyPurpose::DECRYPT, hidl_key, hidl_params, auth,
                              [&](ErrorCode e, const hidl_vec<KeyParameter>&, uint64_t h) {
                                  ec = e;
                                  handle = h;
                              });
     if (!ret.isOk()) {
+        mark_stage("gcm: begin transaction failed");
         *error = ErrorCode::UNKNOWN_ERROR;
         return false;
     }
     if (ec != ErrorCode::OK) {
+        mark_stage("gcm: begin refused");
         *error = ec;
         return false;
     }
+    mark_stage("gcm: begin ok");
 
     // The service may consume the input in more than one update.  Give it the
-    // rest until it has taken everything, and collect every output chunk.
+    // rest until it has taken everything, and collect every output chunk.  An
+    // implementation that does not consume the final bytes leaves them to
+    // finish, as Keystore2's km_compat does with an update buffer.
     size_t at = 0;
+    std::vector<uint8_t> pending;
     while (at < body_len) {
+        mark_stage("gcm: update");
         uint32_t consumed = 0;
         ErrorCode uec = ErrorCode::UNKNOWN_ERROR;
         hidl_vec<uint8_t> chunk;
@@ -159,13 +187,20 @@ bool decrypt_gcm(const sp<KMV41::IKeymasterDevice>& device, const std::vector<ui
                                        uec = e;
                                        consumed = c;
                                        plain->insert(plain->end(), out.begin(), out.end());
-                                   });
+        });
         if (!uret.isOk() || uec != ErrorCode::OK) {
+            mark_stage("gcm: update failed");
             *error = uret.isOk() ? uec : ErrorCode::UNKNOWN_ERROR;
             device->abort(handle);
             return false;
         }
         if (consumed == 0) {
+            pending.assign(body + at, body + body_len);
+            at = body_len;
+            break;
+        }
+        if (consumed > body_len - at) {
+            mark_stage("gcm: update overran");
             *error = ErrorCode::UNKNOWN_ERROR;
             device->abort(handle);
             return false;
@@ -176,7 +211,11 @@ bool decrypt_gcm(const sp<KMV41::IKeymasterDevice>& device, const std::vector<ui
     ErrorCode fec = ErrorCode::UNKNOWN_ERROR;
     HardwareAuthToken no_auth{};
     VerificationToken no_verify{};
-    auto fret = device->finish(handle, hidl_vec<KeyParameter>{}, hidl_vec<uint8_t>{},
+    hidl_vec<uint8_t> finish_input;
+    finish_input.resize(pending.size());
+    if (!pending.empty()) std::memcpy(finish_input.data(), pending.data(), pending.size());
+    mark_stage("gcm: finish");
+    auto fret = device->finish(handle, hidl_vec<KeyParameter>{}, finish_input,
                                hidl_vec<uint8_t>{}, no_auth, no_verify,
                                [&](ErrorCode e, const hidl_vec<KeyParameter>&,
                                    const hidl_vec<uint8_t>& out) {
@@ -187,6 +226,7 @@ bool decrypt_gcm(const sp<KMV41::IKeymasterDevice>& device, const std::vector<ui
         *error = fret.isOk() ? fec : ErrorCode::UNKNOWN_ERROR;
         return false;
     }
+    mark_stage("gcm: done");
     *error = ErrorCode::OK;
     return true;
 }
@@ -283,10 +323,12 @@ int j716f_keymaster_hidl_gcm_decrypt(const uint8_t* key_blob, size_t key_len,
         KMV4::ErrorCode ec = KMV4::ErrorCode::UNKNOWN_ERROR;
         if (!decrypt_gcm(device, key.blob, params, auth, body, body_len, &plain, &ec)) {
             if (ec == KMV4::ErrorCode::KEY_REQUIRES_UPGRADE) {
+                mark_stage("gcm: upgrade");
                 std::vector<uint8_t> upgraded;
                 KMV4::ErrorCode uec = KMV4::ErrorCode::UNKNOWN_ERROR;
                 if (!upgrade_key(device, key.blob, params, &upgraded, &uec))
                     return fail(uec, err, err_cap);
+                mark_stage("gcm: retry");
                 if (!decrypt_gcm(device, upgraded, params, auth, body, body_len, &plain, &ec))
                     return fail(ec, err, err_cap);
             } else {
@@ -332,6 +374,7 @@ int j716f_keymaster_hidl_ephemeral(const uint8_t* key_blob, size_t key_len,
         }
         std::vector<uint8_t> exported;
         KMV4::ErrorCode export_error = KMV4::ErrorCode::UNKNOWN_ERROR;
+        mark_stage("ephemeral: export");
         auto export_once = [&](const std::vector<uint8_t>& blob) -> bool {
             auto ret = device->exportKey(KMV4::KeyFormat::RAW, blob_data(blob.data(), blob.size()),
                                          hidl_vec<uint8_t>{}, hidl_vec<uint8_t>{},
@@ -349,10 +392,12 @@ int j716f_keymaster_hidl_ephemeral(const uint8_t* key_blob, size_t key_len,
             return 1;
         }
         if (export_error == KMV4::ErrorCode::KEY_REQUIRES_UPGRADE) {
+            mark_stage("ephemeral: upgrade");
             std::vector<uint8_t> upgraded;
             KMV4::ErrorCode uec = KMV4::ErrorCode::UNKNOWN_ERROR;
             if (!upgrade_key(device, key.blob, {}, &upgraded, &uec))
                 return fail(uec, err, err_cap);
+            mark_stage("ephemeral: retry");
             if (!export_once(upgraded)) {
                 set_error(err, err_cap, "exportKey transaction failed for the upgraded key");
                 return 1;
@@ -361,6 +406,7 @@ int j716f_keymaster_hidl_ephemeral(const uint8_t* key_blob, size_t key_len,
         if (export_error != KMV4::ErrorCode::OK) {
             return fail(export_error, err, err_cap);
         }
+        mark_stage("ephemeral: done");
         *out = static_cast<uint8_t*>(std::malloc(exported.size()));
         if (!*out && !exported.empty()) {
             set_error(err, err_cap, "out of memory");
@@ -398,6 +444,7 @@ int j716f_keymaster_hidl_usable(const uint8_t* key_blob, size_t key_len,
         KMV4::HardwareAuthToken auth{};
         uint64_t handle = 0;
         KMV4::ErrorCode ec = KMV4::ErrorCode::UNKNOWN_ERROR;
+        mark_stage("usable: begin");
         auto ret = device->begin(KMV4::KeyPurpose::DECRYPT,
                                  blob_data(key.blob.data(), key.blob.size()),
                                  vector_data(params), auth,
@@ -409,7 +456,9 @@ int j716f_keymaster_hidl_usable(const uint8_t* key_blob, size_t key_len,
             set_error(err, err_cap, describe_error(ret.isOk() ? ec : KMV4::ErrorCode::UNKNOWN_ERROR));
             return 1;
         }
+        mark_stage("usable: abort");
         device->abort(handle);
+        mark_stage("usable: done");
         return 0;
     } catch (const std::exception& e) {
         set_error(err, err_cap, e.what());

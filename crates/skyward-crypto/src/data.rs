@@ -20,6 +20,15 @@ use skyward_block::fstab::Entry;
 use skyward_block::{dm, mount};
 use std::path::{Path, PathBuf};
 
+/// The last step of opening the data partition is left on the unencrypted
+/// metadata partition; a secure-world reset can restart recovery before a
+/// userspace log reaches disk, and the next start prints this line.
+const STAGE_FILE: &str = "/metadata/skyward-data-stage";
+
+fn mark_stage(stage: &str) {
+    let _ = std::fs::write(STAGE_FILE, stage);
+}
+
 /// Where the data partition is mounted, and the name its decrypted form is
 /// given among the device-mapper's devices.
 pub const MOUNT: &str = "/data";
@@ -42,11 +51,21 @@ pub fn storage_key(service: &KeyMint, entry: &Entry, encryption: &Encryption) ->
 /// this start of the phone. A key the hardware holds never appears as
 /// itself: what comes back is wrapped again, for this start only.
 fn hardware_key(service: &KeyMint, dir: &Path, wrapped: bool) -> Result<Vec<u8>> {
+    mark_stage("key: load");
     let stored = StoredKey::load(dir).with_context(|| format!("read the key in {}", dir.display()))?;
+    mark_stage("key: unwrap");
     let key = stored.unwrap(Unwrap::Hardware(service)).with_context(|| format!("unwrap the key in {}", dir.display()))?;
     match wrapped {
-        true => service.ephemeral_storage_key(&key).with_context(|| format!("make the key in {} usable now", dir.display())),
-        false => Ok(key),
+        true => {
+            mark_stage("key: ephemeral");
+            let key = service.ephemeral_storage_key(&key).with_context(|| format!("make the key in {} usable now", dir.display()))?;
+            mark_stage("key: ready");
+            Ok(key)
+        }
+        false => {
+            mark_stage("key: ready");
+            Ok(key)
+        }
     }
 }
 
@@ -92,6 +111,7 @@ pub struct Opened {
 /// as well. A partition that does not mount leaves no device behind.
 fn open(keys: Option<&KeyMint>, entries: &[Entry]) -> Result<Opened> {
     let reached = reach(keys, entries)?;
+    mark_stage("data: fsck");
     let mounted = (|| -> Result<(Option<Checked>, String)> {
         // A phone that names the partition once per filesystem it might
         // hold mounts it with the entry of the one it holds.
@@ -102,7 +122,9 @@ fn open(keys: Option<&KeyMint>, entries: &[Entry]) -> Result<Opened> {
             false => None,
         };
         std::fs::create_dir_all(MOUNT).with_context(|| format!("make {MOUNT}"))?;
+        mark_stage("data: mount");
         mount::mount(&reached.device, Path::new(MOUNT), &entry.filesystem, &entry.options)?;
+        mark_stage("data: mounted");
         Ok((checked, entry.filesystem.clone()))
     })();
     match mounted {
@@ -139,13 +161,17 @@ impl Reached {
 /// for it, where an entry of its table has it encrypted whole, and the
 /// partition itself where none has.
 fn reach(keys: Option<&KeyMint>, entries: &[Entry]) -> Result<Reached> {
+    mark_stage("data: reach");
     let device = skyward_block::fstab::device(&entries[0])?;
     let Some((entry, encryption)) = encryption::whole(entries)? else {
         return Ok(Reached { device: PathBuf::from(device), mapped: false });
     };
+    mark_stage("data: storage key");
     let key = storage_key(key_service(keys)?, entry, &encryption)?;
     let sectors = skyward_block::size_bytes(&device)? / 512;
+    mark_stage("data: dm create");
     let mapped = dm::create(MAPPED, &[target(&device, sectors, &key, &encryption)], false)?;
+    mark_stage("data: dm created");
     Ok(Reached { device: mapped, mapped: true })
 }
 
@@ -209,6 +235,7 @@ pub struct Opening {
 /// `keys` is the phone's key service, which a partition the phone's table
 /// has encrypted in neither way is opened without.
 pub fn open_without_credential(keys: Option<&KeyMint>) -> Result<Opening> {
+    mark_stage("data: open");
     let entries = table()?;
     let mounted = match mount::is_mount_point(Path::new(MOUNT))? {
         true => None,
@@ -226,7 +253,9 @@ pub fn open_without_credential(keys: Option<&KeyMint>) -> Result<Opening> {
         return Ok(Opening { mounted, closed: Vec::new() });
     }
     let service = key_service(keys)?;
+    mark_stage("data: shared");
     open_shared(service)?;
+    mark_stage("data: users");
     let mut closed = Vec::new();
     let mut owner = Note::default();
     for user in open_users(service)? {
@@ -241,7 +270,10 @@ pub fn open_without_credential(keys: Option<&KeyMint>) -> Result<Opening> {
             Some(lock) => closed.push(Closed { user, lock: lock.kind, made_up: made_up(user, &protector.id), why: None }),
         }
     }
-    Ok(Opening { mounted, closed: open_made_up(service, closed, &owner) })
+    mark_stage("data: lock screen");
+    let opening = Opening { mounted, closed: open_made_up(service, closed, &owner) };
+    mark_stage("data: opened");
+    Ok(opening)
 }
 
 /// Open the own files of `user` with what they typed at their screen lock
@@ -305,7 +337,9 @@ fn open_shared(service: &KeyMint) -> Result<[u8; crate::fscrypt::NAME_BYTES]> {
     let mode = std::fs::read_to_string(FILE_MODE).with_context(|| format!("read {FILE_MODE}"))?;
     let wrapped = crate::fscrypt::hardware_wrapped(mode.trim());
     let raw = hardware_key(service, Path::new(SHARED_KEY), wrapped)?;
+    mark_stage("data: shared key");
     let name = crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped)?;
+    mark_stage("data: shared key in");
     let recorded = crate::fscrypt::recorded_name(Path::new(SHARED_NAME))?;
     if name != recorded {
         anyhow::bail!("the key in {SHARED_KEY} is not the one {SHARED_NAME} names");
@@ -332,11 +366,13 @@ fn open_users(service: &KeyMint) -> Result<Vec<u32>> {
     let mode = std::fs::read_to_string(FILE_MODE).with_context(|| format!("read {FILE_MODE}"))?;
     let wrapped = crate::fscrypt::hardware_wrapped(mode.trim());
     let users = users()?;
+    mark_stage("data: user keys");
     for user in &users {
         let dir = Path::new(USER_KEYS).join("de").join(user.to_string());
         let raw = hardware_key(service, &dir, wrapped)?;
         crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped)?;
     }
+    mark_stage("data: user keys in");
     Ok(users)
 }
 
