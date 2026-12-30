@@ -14,6 +14,8 @@ pub mod weaver;
 pub mod data;
 #[cfg(target_os = "android")]
 pub mod keymint;
+#[cfg(target_os = "android")]
+pub mod keymint_hidl;
 
 #[cfg(target_os = "android")]
 impl keystore::Decryptor for keymint::KeyMint<'_> {

@@ -1,5 +1,5 @@
 use crate::token::Token;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use skyward_binder::driver::{Binder, Handle};
 use skyward_binder::parcel::Parcel;
 use skyward_binder::{service, status};
@@ -120,18 +120,12 @@ pub struct Hardware {
     pub author: String,
 }
 
-/// The phone's key service, as this program talks to it.
-pub struct KeyMint<'a> {
+/// The phone's newer key service, as this program talks to it.
+pub struct AidlKeyMint<'a> {
     device: Handle<'a>,
 }
 
-impl<'a> KeyMint<'a> {
-    /// Reach the running key service, or say that none is.
-    pub fn open(binder: &'a Binder) -> Result<KeyMint<'a>> {
-        let device = service::find(binder, SERVICE)?
-            .with_context(|| format!("{SERVICE} is not running; the phone's key service has to be started first"))?;
-        Ok(KeyMint { device })
-    }
+impl<'a> AidlKeyMint<'a> {
 
     pub fn hardware(&self) -> Result<Hardware> {
         let reply = self.device.transact(GET_HARDWARE_INFO, &Parcel::call(DEVICE)).context("ask the key service about itself")?;
@@ -335,5 +329,75 @@ impl<'a> KeyMint<'a> {
     pub fn usable(&self, key_blob: &[u8], app_id: &[u8]) -> Result<()> {
         let operation = self.begin(key_blob, app_id, &[0; NONCE_BYTES], None)?;
         self.abort(&operation)
+    }
+}
+
+/// The phone's key service, whether the vendor speaks AIDL KeyMint or the
+/// older HIDL Keymaster.  Android's Keystore2 smooths the same distinction
+/// with km_compat; Skyward does it here so the data path can ask one type.
+pub enum KeyMint<'a> {
+    Aidl(AidlKeyMint<'a>),
+    Hidl(crate::keymint_hidl::HidlKeyMint),
+}
+
+impl<'a> KeyMint<'a> {
+    /// Reach the running key service, or say that neither kind is there.
+    pub fn open(binder: &'a Binder) -> Result<KeyMint<'a>> {
+        match service::find(binder, SERVICE) {
+            Ok(Some(device)) => return Ok(KeyMint::Aidl(AidlKeyMint { device })),
+            Ok(None) => {}
+            Err(aidl_error) => {
+                // A broken AIDL lookup must not hide a usable HIDL service,
+                // but if the older service is not there either report the
+                // lookup failure the caller would have seen.
+                match crate::keymint_hidl::HidlKeyMint::open() {
+                    Ok(hidl) => return Ok(KeyMint::Hidl(hidl)),
+                    Err(_) => return Err(aidl_error).with_context(|| format!("look up {SERVICE}")),
+                }
+            }
+        }
+        // A vendor that never received AIDL KeyMint still has HIDL
+        // Keymaster 4.1; the bridge library was built for that case.
+        match crate::keymint_hidl::HidlKeyMint::open() {
+            Ok(hidl) => Ok(KeyMint::Hidl(hidl)),
+            Err(hidl_error) => bail!(
+                "{SERVICE} is not running; the phone's key service has to be started first; HIDL Keymaster 4.1 is unavailable too: {hidl_error:#}"
+            ),
+        }
+    }
+
+    pub fn hardware(&self) -> Result<Hardware> {
+        match self {
+            KeyMint::Aidl(service) => service.hardware(),
+            KeyMint::Hidl(_) => bail!("the HIDL Keymaster bridge does not report hardware info"),
+        }
+    }
+
+    pub fn ephemeral_storage_key(&self, key: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            KeyMint::Aidl(service) => service.ephemeral_storage_key(key),
+            KeyMint::Hidl(service) => service.ephemeral_storage_key(key),
+        }
+    }
+
+    pub fn authorizations(&self, key_blob: &[u8], app_id: &[u8]) -> Result<Vec<(i32, i64)>> {
+        match self {
+            KeyMint::Aidl(service) => service.authorizations(key_blob, app_id),
+            KeyMint::Hidl(_) => bail!("the HIDL Keymaster bridge does not report key authorizations"),
+        }
+    }
+
+    pub fn gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], note: Option<&Token>) -> Result<Vec<u8>> {
+        match self {
+            KeyMint::Aidl(service) => service.gcm_decrypt(key_blob, app_id, nonce, body, note),
+            KeyMint::Hidl(service) => service.gcm_decrypt(key_blob, app_id, nonce, body, note),
+        }
+    }
+
+    pub fn usable(&self, key_blob: &[u8], app_id: &[u8]) -> Result<()> {
+        match self {
+            KeyMint::Aidl(service) => service.usable(key_blob, app_id),
+            KeyMint::Hidl(service) => service.usable(key_blob, app_id),
+        }
     }
 }
