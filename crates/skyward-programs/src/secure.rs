@@ -176,9 +176,16 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
     if let Some(listeners) = named(phone, LISTENERS)? {
         start(&mut out, started(phone, listeners, Ready::Property(LISTENERS_READY), Vec::new()));
     }
-    for opener in OPENERS {
-        if let Some(program) = named(phone, opener)? {
-            start(&mut out, started(phone, program, Ready::Nothing, Vec::new()));
+    // The secure-world openers are part of the AIDL KeyMint setup.  A phone
+    // that only carries HIDL Keymaster, as J716F does, opens its TEE key app
+    // through qseecomd alone; original TWRP starts no opener there, and
+    // keymasterd would add SPU SSR handling to a recovery whose SPU is not
+    // running.
+    if described(phone, Kind::Aidl, KEYS).is_some() {
+        for opener in OPENERS {
+            if let Some(program) = named(phone, opener)? {
+                start(&mut out, started(phone, program, Ready::Nothing, Vec::new()));
+            }
         }
     }
 
