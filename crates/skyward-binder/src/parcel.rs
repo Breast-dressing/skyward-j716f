@@ -1,9 +1,17 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{bail, Context, Result};
 
 /// The mark libbinder writes into every call header. Both ends have to agree
 /// on it: it tells apart the copies of libbinder a phone carries, and the one
 /// the recovery's own programs are built from is the recovery copy.
 const HEADER: i32 = i32::from_be_bytes(*b"RECO");
+/// The interface token header newer libbinder writes (0x53595354).
+const MODERN_HEADER: i32 = 0x5359_5354;
+static MODERN_HEADER_IN_USE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_modern_header(modern: bool) {
+    MODERN_HEADER_IN_USE.store(modern, Ordering::Relaxed);
+}
 
 /// Strict mode gathers violations rather than acting on them; a caller with
 /// no policy of its own still sets that bit.
@@ -73,10 +81,14 @@ impl Parcel {
     /// A call to `interface`, opened with the header libbinder reads before
     /// it looks at anything the method itself takes.
     pub fn call(interface: &str) -> Parcel {
+        Parcel::call_with_header(interface, MODERN_HEADER_IN_USE.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn call_with_header(interface: &str, modern: bool) -> Parcel {
         let mut p = Parcel::default();
         p.i32(STRICT_MODE_PENALTY_GATHER);
         p.i32(UNSET_WORK_SOURCE);
-        p.i32(HEADER);
+        p.i32(if modern { MODERN_HEADER } else { HEADER });
         p.string(interface);
         p
     }

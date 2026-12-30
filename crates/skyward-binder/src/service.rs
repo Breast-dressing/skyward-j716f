@@ -44,7 +44,36 @@ fn methods_of(sdk: u32) -> Methods {
 /// The recovery's own version, which its property files give.
 const SDK: &str = "ro.build.version.sdk";
 
-fn methods() -> Result<Methods> {
+#[cfg(target_os = "android")]
+fn methods(binder: &crate::driver::Binder) -> Result<Methods> {
+    // The recovery's own property file can be older than the libbinder and
+    // servicemanager the recovery actually carries (a TWRP base built from a
+    // newer tree beside a phone's stock props). Try the directory's own
+    // checkService numbering before trusting the property.
+    static CHOSEN: std::sync::OnceLock<Methods> = std::sync::OnceLock::new();
+    if let Some(chosen) = CHOSEN.get() {
+        return Ok(*chosen);
+    }
+    let sdk = skyward_sys::prop(SDK).and_then(|s| s.parse::<u32>().ok());
+    let preferred = methods_of(sdk.unwrap_or(30));
+    let alternate = match preferred.check_service {
+        2 => methods_of(36),
+        _ => methods_of(30),
+    };
+    for modern in [false, true] {
+        for candidate in [preferred, alternate] {
+            let directory = binder.directory()?;
+            let mut call = Parcel::call_with_header(DIRECTORY, modern);
+            call.string("skyward.method_probe");
+            let Ok(reply) = directory.transact(candidate.check_service, &call) else { continue };
+            let mut read = reply.read();
+            if status::ok(&mut read).is_ok() {
+                crate::parcel::set_modern_header(modern);
+                let _ = CHOSEN.set(candidate);
+                return Ok(candidate);
+            }
+        }
+    }
     let sdk = skyward_sys::prop(SDK).with_context(|| format!("the recovery says no {SDK}"))?;
     Ok(methods_of(sdk.parse().with_context(|| format!("{SDK} is {sdk:?}"))?))
 }
@@ -85,9 +114,10 @@ pub fn version(service: &crate::driver::Handle, interface: &str) -> Result<i32> 
 #[cfg(target_os = "android")]
 pub fn find<'a>(binder: &'a crate::driver::Binder, name: &str) -> Result<Option<crate::driver::Handle<'a>>> {
     let directory = binder.directory()?;
+    let method = methods(binder)?;
     let mut call = Parcel::call(DIRECTORY);
     call.string(name);
-    let reply = directory.transact(methods()?.check_service, &call).with_context(|| format!("look up {name}"))?;
+    let reply = directory.transact(method.check_service, &call).with_context(|| format!("look up {name}"))?;
     let mut read = reply.read();
     status::ok(&mut read).with_context(|| format!("look up {name}"))?;
     match read.object().with_context(|| format!("read what the directory answered for {name}"))? {
@@ -103,12 +133,13 @@ pub fn find<'a>(binder: &'a crate::driver::Binder, name: &str) -> Result<Option<
 #[cfg(target_os = "android")]
 pub fn add(binder: &crate::driver::Binder, name: &str, number: u64) -> Result<()> {
     let directory = binder.directory()?;
+    let method = methods(binder)?;
     let mut call = Parcel::call(DIRECTORY);
     call.string(name);
     call.object(number);
     call.bool(false);
     call.i32(DUMP_PRIORITY_DEFAULT);
-    let reply = directory.transact(methods()?.add_service, &call).with_context(|| format!("register {name}"))?;
+    let reply = directory.transact(method.add_service, &call).with_context(|| format!("register {name}"))?;
     status::ok(&mut reply.read()).with_context(|| format!("register {name}"))
 }
 
@@ -117,9 +148,10 @@ pub fn add(binder: &crate::driver::Binder, name: &str, number: u64) -> Result<()
 #[cfg(target_os = "android")]
 pub fn names(binder: &crate::driver::Binder) -> Result<Vec<String>> {
     let directory = binder.directory()?;
+    let method = methods(binder)?;
     let mut call = Parcel::call(DIRECTORY);
     call.i32(DUMP_PRIORITY_ALL);
-    let reply = directory.transact(methods()?.list_services, &call).context("list what has registered")?;
+    let reply = directory.transact(method.list_services, &call).context("list what has registered")?;
     let mut read = reply.read();
     status::ok(&mut read).context("list what has registered")?;
     let count = read.i32().context("read how many have registered")?;
@@ -149,9 +181,10 @@ pub fn interface(service: &crate::driver::Handle) -> Result<String> {
 #[cfg(target_os = "android")]
 pub fn declared(binder: &crate::driver::Binder, name: &str) -> Result<bool> {
     let directory = binder.directory()?;
+    let method = methods(binder)?;
     let mut call = Parcel::call(DIRECTORY);
     call.string(name);
-    let reply = directory.transact(methods()?.is_declared, &call).with_context(|| format!("ask whether {name} is described"))?;
+    let reply = directory.transact(method.is_declared, &call).with_context(|| format!("ask whether {name} is described"))?;
     let mut read = reply.read();
     status::ok(&mut read).with_context(|| format!("ask whether {name} is described"))?;
     read.bool().with_context(|| format!("read whether {name} is described"))
