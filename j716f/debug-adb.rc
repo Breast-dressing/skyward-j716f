@@ -2,5 +2,6 @@
 # but a service that fails before that would otherwise leave no shell.
 on boot
     setprop skyward.force_adb 1
+    setprop sys.usb.configfs 1
     setprop sys.usb.controller ${ro.boot.usbcontroller}
     setprop sys.usb.config adb

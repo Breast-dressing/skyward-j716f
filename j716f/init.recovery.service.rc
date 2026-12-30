@@ -10,5 +10,11 @@ service recovery /system/bin/recovery
 # well: this file is imported, and adbd must be reachable even if the
 # recovery service fails or the screen is unusable.
 on boot
+    # The TWRP base's init.rc sets sys.usb.configfs 0 late in init, after
+    # init.recovery.usb.rc has already set it to 1. That leaves the configfs
+    # gadget (0x2717) built but never bound to a UDC. Set it back to 1 here,
+    # before sys.usb.config, so adbd's functionfs function gets bound.
+    setprop sys.usb.configfs 1
     setprop sys.usb.controller ${ro.boot.usbcontroller}
+    start adbd
     setprop sys.usb.config adb
