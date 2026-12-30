@@ -69,11 +69,14 @@ if [ -z "$hw" ] || [ -z "$hidl" ]; then
     exit 1
 fi
 
+host_libs="$work/host-libs"
+mkdir -p "$host_libs"
 fetch "https://github.com/LineageOS/android_prebuilts_build-tools/raw/lineage-20.0/linux-x86/bin/hidl-gen" "$work/hidl-gen"
+fetch "https://github.com/LineageOS/android_prebuilts_build-tools/raw/lineage-20.0/linux-x86/lib64/libc++.so" "$host_libs/libc++.so"
 chmod +x "$work/hidl-gen"
 gen="$work/gen"
 mkdir -p "$gen"
-"$work/hidl-gen" -o "$gen" -L c++-headers \
+LD_LIBRARY_PATH="$host_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$work/hidl-gen" -o "$gen" -L c++-headers \
     -r android.hardware:"$hw" \
     -r android.hidl:"$hidl/transport" \
     android.hidl.base@1.0 \
