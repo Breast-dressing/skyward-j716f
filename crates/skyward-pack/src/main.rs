@@ -96,6 +96,9 @@ enum Cmd {
         /// named entry itself goes.
         #[arg(long)]
         remove: Vec<String>,
+        /// Add a NAME=VALUE line to the recovery's prop.default.
+        #[arg(long = "prop")]
+        props: Vec<String>,
         /// The partition's size in bytes when the stock image is not the
         /// whole partition, such as a TWRP recovery image with no AVB footer.
         #[arg(long = "partition-size")]
@@ -183,6 +186,7 @@ fn main() -> Result<()> {
             dtb,
             dtbo,
             remove,
+            props: extra_props,
             partition_size_override,
             allow_custom_base,
             no_mtp_rc,
@@ -263,6 +267,11 @@ fn main() -> Result<()> {
                 .data;
             let mut props = without(stock_props, &BUILD_VERSION);
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
+            for prop in extra_props {
+                ensure!(prop.contains('='), "--prop needs NAME=VALUE, got {prop}");
+                props.extend_from_slice(prop.as_bytes());
+                props.push(b'\n');
+            }
             rd.replace(paths::PROP_DEFAULT, props)?;
             img.ramdisk = if gzip {
                 rd.encode_gzip()?

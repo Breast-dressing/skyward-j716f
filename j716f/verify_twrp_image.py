@@ -225,9 +225,13 @@ def main():
     props = entries["prop.default"][1]
     if b"ro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n" not in props:
         fail("the ramdisk does not carry Skyward's properties")
+    if debug and b"skyward.force_adb=1\n" not in props:
+        fail("the debug recovery does not force adb on")
     if b"ro.surface_flinger.primary_display_orientation=ORIENTATION_270" not in props:
         fail("the display orientation property was removed")
     if clean:
+        if entries.get("init.recovery.service.rc", (0, b""))[1] != Path("j716f/init.recovery.service.rc").read_bytes():
+            fail("init.recovery.service.rc is not the one that brings adb up")
         if b"goodix,swap-axis" in s["dtbo"] or b"goodix,x2x" in s["dtbo"]:
             fail("the recovery DTBO still carries a Goodix axis mapping")
         for name in (

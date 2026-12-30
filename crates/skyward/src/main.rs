@@ -476,7 +476,7 @@ fn main() -> Result<()> {
                 Err(e) => eprintln!("the programs of the phone's keys are not known: {e:#}"),
             }
             let kept = settings::read()?;
-            skyward_sys::usb::set_adb(kept.adb());
+            skyward_sys::usb::set_adb(kept.adb() || adb_forced());
             ui::run(&cfg, &programs, &font, &mono, kept, bcb::Request::default(), start, dump.as_deref())
         }
     }
@@ -782,6 +782,14 @@ fn adopt_installed_version(props: &std::collections::HashMap<String, String>) ->
     Ok(())
 }
 
+/// A debug recovery keeps adb up even when the switch kept on /metadata
+/// was turned off: with the screen or the touch unusable, the computer is
+/// the only way in.
+#[cfg(target_os = "android")]
+fn adb_forced() -> bool {
+    skyward_sys::prop("skyward.force_adb").as_deref() == Some("1")
+}
+
 /// The recovery service. Its own folder is made and its log kept there from
 /// the start. The settings kept are read next, for whether adb is on, and
 /// where it is adb comes up before anything else, so a failure later on
@@ -810,7 +818,7 @@ fn recovery() -> Result<()> {
         #[cfg(target_os = "android")]
         let kept = settings::read()?;
         #[cfg(target_os = "android")]
-        skyward_sys::usb::set_adb(kept.adb());
+        skyward_sys::usb::set_adb(kept.adb() || adb_forced());
         let rest = skyward_sys::usb::resting();
         // A recovery that ended with a function of its own in the port took
         // the port with it; going through "none" takes that function off.

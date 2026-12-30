@@ -1,0 +1,14 @@
+on boot
+
+# For starting recovery on 5.0 and newer
+service recovery /system/bin/recovery
+    socket recovery stream 422 system system
+    seclabel u:r:recovery:s0
+
+# TWRP's init does not import /system/etc/init/*.rc, so the stock-style
+# debug script there is not read. Set the USB controller and adb here as
+# well: this file is imported, and adbd must be reachable even if the
+# recovery service fails or the screen is unusable.
+on boot
+    setprop sys.usb.controller ${ro.boot.usbcontroller}
+    setprop sys.usb.config adb

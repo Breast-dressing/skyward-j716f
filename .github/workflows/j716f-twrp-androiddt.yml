@@ -4,6 +4,9 @@ name: J716F TWRP base Android DT
 # 4.19.325 kernel, but with the DTB, recovery DTBO and command line of the
 # installed Android boot image. The 4.19.325 Goodix driver already applies
 # the landscape-panel mapping; recovery adds no touch rotation of its own.
+# The primary image keeps the recovery boots' firmware path and
+# buildvariant=eng (needed for keymaster firmware and adb), with the stock
+# extra kernel arguments kept as well.
 on:
   workflow_dispatch:
 
@@ -91,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cmdline: [stock, twrp]
+        cmdline: [recovery, stock]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -136,7 +139,11 @@ jobs:
           if [ "$CMDLINE_KIND" = stock ]; then
             cmdline="$stock_cmdline"
           else
-            cmdline="$twrp_cmdline"
+            case "$stock_cmdline" in
+              *buildvariant=user*) ;;
+              *) echo "the stock cmdline has no buildvariant=user" >&2; exit 1 ;;
+            esac
+            cmdline="${stock_cmdline/buildvariant=user/buildvariant=eng} firmware_class.path=/vendor/firmware_mnt/image"
           fi
           printf '%s' "$cmdline" > out/expected-cmdline.txt
           name="skyward-j716f-twrpbase-clean-${CMDLINE_KIND}-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
@@ -151,6 +158,7 @@ jobs:
             --remove system/lib64/libexfat_twrp.so --remove system/lib64/libgpt_twrp.so \
             --remove system/lib64/libminuitwrp.so --remove system/lib64/libtwrpdigest.so \
             --remove system/lib64/libtwrpmtp-ffs.so \
+            --remove init.recovery.service.rc \
             --remove vendor/firmware/goodix_firmware.bin --remove vendor/firmware/goodix_cfg_group.bin \
             --add 'lib/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
             --add 'lib/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
@@ -159,6 +167,8 @@ jobs:
             --add 'vendor/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
             --add 'vendor/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
             --add 'system/etc/init/j716f-debug.rc=j716f/debug-adb.rc' \
+            --add 'init.recovery.service.rc=j716f/init.recovery.service.rc' \
+            --prop skyward.force_adb=1 \
             --font out/MiSansVF-subset.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt \
             --allow-custom-base --no-mtp-rc --no-footer --partition-size 104857600 \
