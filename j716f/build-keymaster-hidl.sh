@@ -62,21 +62,29 @@ fetch "https://github.com/LineageOS/android_hardware_interfaces/archive/refs/hea
 fetch "https://github.com/LineageOS/android_system_libhidl/archive/refs/heads/lineage-20.0.tar.gz" "$work/hidl.tar.gz"
 fetch "https://github.com/LineageOS/android_system_core/archive/refs/heads/lineage-20.0.tar.gz" "$work/core.tar.gz"
 fetch "https://github.com/LineageOS/android_external_libcxx/archive/refs/heads/lineage-20.0.tar.gz" "$work/libcxx.tar.gz"
-fetch "https://github.com/LineageOS/android_external_libcxxabi/archive/refs/heads/lineage-20.0.tar.gz" "$work/libcxxabi.tar.gz"
 tar -xzf "$work/hw.tar.gz" -C "$sources"
 tar -xzf "$work/hidl.tar.gz" -C "$sources"
 tar -xzf "$work/core.tar.gz" -C "$sources"
 tar -xzf "$work/libcxx.tar.gz" -C "$sources"
-tar -xzf "$work/libcxxabi.tar.gz" -C "$sources"
 hw=$(find "$sources" -maxdepth 1 -type d -name 'android_hardware_interfaces-*' | head -1)
 hidl=$(find "$sources" -maxdepth 1 -type d -name 'android_system_libhidl-*' | head -1)
 core=$(find "$sources" -maxdepth 1 -type d -name 'android_system_core-*' | head -1)
 libcxx=$(find "$sources" -maxdepth 1 -type d -name 'android_external_libcxx-*' | head -1)
-libcxxabi=$(find "$sources" -maxdepth 1 -type d -name 'android_external_libcxxabi-*' | head -1)
-if [ -z "$hw" ] || [ -z "$hidl" ] || [ -z "$core" ] || [ -z "$libcxx" ] || [ -z "$libcxxabi" ]; then
+if [ -z "$hw" ] || [ -z "$hidl" ] || [ -z "$core" ] || [ -z "$libcxx" ]; then
     echo "source downloads did not unpack as expected" >&2
     exit 1
 fi
+
+# libcxx's include/__cxxabi_config.h is a symlink into the sibling
+# libcxxabi tree.  LineageOS no longer carries that tree at 20.0, so give
+# the two ABI headers the NDK carries at the path the symlink expects.
+ndk_cxx="$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/c++/v1"
+mkdir -p "$sources/libcxxabi/include"
+for header in __cxxabi_config.h cxxabi.h; do
+    if [ -f "$ndk_cxx/$header" ]; then
+        cp "$ndk_cxx/$header" "$sources/libcxxabi/include/$header"
+    fi
+done
 
 host_libs="$work/host-libs"
 mkdir -p "$host_libs"
@@ -110,8 +118,8 @@ includes=(
 # would be missing.
 cxx_flags=(
     -nostdinc++
-    -I"$libcxx/include/c++/v1"
-    -I"$libcxxabi/include"
+    -I"$libcxx/include"
+    -idirafter "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/c++/v1"
 )
 
 "$cxx" -std=c++17 -O2 -fPIC -shared \

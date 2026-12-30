@@ -202,10 +202,13 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
     // The directory for hardware services has to be up before a HIDL
     // service registers in it.  A recovery may already run its own copy;
     // only one this phone's scripts name is started here.
-    if keys_kind == Kind::Hidl || credentials_kind == Kind::Hidl || boot_kind == Kind::Hidl {
-        if let Some(directory) = phone.programs.iter().find(|p| p.name == HARDWARE_DIRECTORY && phone.carries(p)) {
-            start(&mut out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
-        }
+    let older_hardware = keys_kind == Kind::Hidl || credentials_kind == Kind::Hidl || boot_kind == Kind::Hidl;
+    if let Some(directory) = phone
+        .programs
+        .iter()
+        .find(|p| older_hardware && p.name == HARDWARE_DIRECTORY && phone.carries(p))
+    {
+        start(&mut out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
     }
 
     match keys_kind {
