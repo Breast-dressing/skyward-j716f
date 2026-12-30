@@ -38,6 +38,7 @@ for path in \
     system/lib64/android.hardware.keymaster@4.0.so \
     system/lib64/android.hardware.keymaster@3.0.so \
     system/lib64/libhidlbase.so \
+    system/lib64/libhidltransport.so \
     system/lib64/libhwbinder.so \
     system/lib64/libutils.so \
     system/lib64/libbase.so \
@@ -61,16 +62,19 @@ fetch() {
 fetch "https://github.com/LineageOS/android_hardware_interfaces/archive/refs/heads/lineage-20.0.tar.gz" "$work/hw.tar.gz"
 fetch "https://github.com/LineageOS/android_system_libhidl/archive/refs/heads/lineage-20.0.tar.gz" "$work/hidl.tar.gz"
 fetch "https://github.com/LineageOS/android_system_core/archive/refs/heads/lineage-20.0.tar.gz" "$work/core.tar.gz"
+fetch "https://github.com/LineageOS/android_system_libfmq/archive/refs/heads/lineage-20.0.tar.gz" "$work/fmq.tar.gz"
 fetch "https://github.com/LineageOS/android_external_libcxx/archive/refs/heads/lineage-20.0.tar.gz" "$work/libcxx.tar.gz"
 tar -xzf "$work/hw.tar.gz" -C "$sources"
 tar -xzf "$work/hidl.tar.gz" -C "$sources"
 tar -xzf "$work/core.tar.gz" -C "$sources"
+tar -xzf "$work/fmq.tar.gz" -C "$sources"
 tar -xzf "$work/libcxx.tar.gz" -C "$sources"
 hw=$(find "$sources" -maxdepth 1 -type d -name 'android_hardware_interfaces-*' | head -1)
 hidl=$(find "$sources" -maxdepth 1 -type d -name 'android_system_libhidl-*' | head -1)
 core=$(find "$sources" -maxdepth 1 -type d -name 'android_system_core-*' | head -1)
+fmq=$(find "$sources" -maxdepth 1 -type d -name 'android_system_libfmq-*' | head -1)
 libcxx=$(find "$sources" -maxdepth 1 -type d -name 'android_external_libcxx-*' | head -1)
-if [ -z "$hw" ] || [ -z "$hidl" ] || [ -z "$core" ] || [ -z "$libcxx" ]; then
+if [ -z "$hw" ] || [ -z "$hidl" ] || [ -z "$core" ] || [ -z "$fmq" ] || [ -z "$libcxx" ]; then
     echo "source downloads did not unpack as expected" >&2
     exit 1
 fi
@@ -110,6 +114,8 @@ includes=(
     -I"$hidl/transport/include"
     -I"$core/libcutils/include"
     -I"$core/libutils/include"
+    -I"$fmq/base"
+    -I"$fmq/include"
 )
 
 # The TWRP libraries were built against the platform libc++ (std::__1);
@@ -118,6 +124,7 @@ includes=(
 # would be missing.
 cxx_flags=(
     -nostdinc++
+    -D_LIBCPP_SUPPORT_XLOCALE_POSIX_L_FALLBACK_H
     -I"$libcxx/include"
     -idirafter "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/c++/v1"
 )
@@ -134,7 +141,7 @@ cxx_flags=(
     -l:android.hardware.keymaster@4.1.so \
     -l:android.hardware.keymaster@4.0.so \
     -l:android.hardware.keymaster@3.0.so \
-    -lhidlbase -lutils -lbase -llog -lcutils -lhwbinder -lhardware \
+    -lhidlbase -lhidltransport -lutils -lbase -llog -lcutils -lhwbinder -lhardware \
     -lc++ -lc -lm -ldl \
     -o "$built/libj716f_keymaster_hidl.so"
 
