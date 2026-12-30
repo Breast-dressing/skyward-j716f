@@ -97,9 +97,12 @@ bool make_gcm_params(const uint8_t* app_id, size_t app_id_len, const uint8_t* no
                      size_t nonce_len, std::vector<KMV4::KeyParameter>* out) {
     if (!out) return false;
     using namespace ::android::hardware::keymaster::V4_0;
-    out->push_back(Authorization(TAG_PURPOSE, KeyPurpose::DECRYPT));
+    // Keystore2's createOperation removes TAG_PURPOSE before it calls the
+    // device, because some Keymaster implementations reject it in the
+    // parameter list.  Encryption parameters that are part of the key, such
+    // as padding, are not sent for a GCM operation either; this mirrors
+    // TWRP's KeyStorage::beginParams and decryptWithKeymasterKey.
     out->push_back(Authorization(TAG_BLOCK_MODE, BlockMode::GCM));
-    out->push_back(Authorization(TAG_PADDING, PaddingMode::NONE));
     out->push_back(Authorization(TAG_MAC_LENGTH, kMacLength));
     if (app_id_len > 0) {
         out->push_back(Authorization(TAG_APPLICATION_ID, blob_data(app_id, app_id_len)));
@@ -167,8 +170,11 @@ bool decrypt_gcm(const sp<KMV41::IKeymasterDevice>& device, const std::vector<ui
     mark_stage("gcm: begin ok");
 
     // The service may consume the input in more than one update.  Give it the
-    // rest until it has taken everything, and collect every output chunk.
+    // rest until it has taken everything, and collect every output chunk.  An
+    // implementation that does not consume the final bytes leaves them to
+    // finish, as Keystore2's km_compat does with an update buffer.
     size_t at = 0;
+    std::vector<uint8_t> pending;
     while (at < body_len) {
         mark_stage("gcm: update");
         uint32_t consumed = 0;
@@ -192,10 +198,9 @@ bool decrypt_gcm(const sp<KMV41::IKeymasterDevice>& device, const std::vector<ui
             return false;
         }
         if (consumed == 0) {
-            mark_stage("gcm: abort after no progress");
-            *error = ErrorCode::UNKNOWN_ERROR;
-            device->abort(handle);
-            return false;
+            pending.assign(body + at, body + body_len);
+            at = body_len;
+            break;
         }
         if (consumed > body_len - at) {
             mark_stage("gcm: update overran");
@@ -209,8 +214,11 @@ bool decrypt_gcm(const sp<KMV41::IKeymasterDevice>& device, const std::vector<ui
     ErrorCode fec = ErrorCode::UNKNOWN_ERROR;
     HardwareAuthToken no_auth{};
     VerificationToken no_verify{};
+    hidl_vec<uint8_t> finish_input;
+    finish_input.resize(pending.size());
+    if (!pending.empty()) std::memcpy(finish_input.data(), pending.data(), pending.size());
     mark_stage("gcm: finish");
-    auto fret = device->finish(handle, hidl_vec<KeyParameter>{}, hidl_vec<uint8_t>{},
+    auto fret = device->finish(handle, hidl_vec<KeyParameter>{}, finish_input,
                                hidl_vec<uint8_t>{}, no_auth, no_verify,
                                [&](ErrorCode e, const hidl_vec<KeyParameter>&,
                                    const hidl_vec<uint8_t>& out) {
