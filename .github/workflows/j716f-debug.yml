@@ -1,0 +1,147 @@
+name: J716F debug
+
+# Hand-run diagnostics for a recovery that does not reach its UI. Each run
+# packs the four kernel/ramdisk combinations with an init script that asks
+# for ADB at boot, so a shell appears even when Skyward itself does not
+# start. Nothing here publishes or replaces the normal image.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KERNEL_SHA: cb79bc04f0c65a608ad25e0a08f8fe68818fd0d1
+  STOCK_TAG: stock-recovery-zui-15.0.485
+  STOCK_ASSET: j716f-recovery-zui-15.0.485.img.xz
+  STOCK_ARCHIVE_SHA256: 0750bcf270a3ade680289062db779180715410208cd6e4763500a10e46142485
+  STOCK_RECOVERY_SHA256: 596d19f2607890f7d0a864713367c7fdd920a9cf2807e724801a59d5366e4d72
+
+jobs:
+  tools:
+    name: Build Skyward and the packer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Build the recovery service for the phone
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+      - name: Build the second system's first program, static
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
+      - name: Build the packer
+        run: cargo build --locked --release -p skyward-pack
+      - name: Gather them
+        run: |
+          mkdir tools
+          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
+          cp target/system-init/aarch64-linux-android/release/system-init tools/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tools
+          path: tools/
+          if-no-files-found: error
+          retention-days: 1
+
+  kernel:
+    name: Build the 4.19.325-5.15bpf kernel
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: Breast-dressing/sm8250
+          ref: cb79bc04f0c65a608ad25e0a08f8fe68818fd0d1
+          path: kernel
+          fetch-depth: 1
+      - name: Use a cached build of this kernel
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: dist
+          key: j716f-kernel-${{ env.KERNEL_SHA }}
+      - name: Build the kernel
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash ci/build-kernel.sh kernel "$GITHUB_WORKSPACE/dist"
+      - name: Check the kernel
+        run: |
+          test -f dist/Image
+          (cd dist && sha256sum -c SHA256SUMS)
+          grep -aFq 'Linux version 4.19.325-perf' dist/Image
+          cat dist/kernelrelease dist/revision
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  debug:
+    name: Pack debug ${{ matrix.kernel }} kernel, ${{ matrix.ramdisk }} ramdisk
+    needs: [tools, kernel]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [custom, stock]
+        ramdisk: [full, small]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools
+          path: tools
+      - uses: actions/download-artifact@v8
+        with:
+          name: kernel
+          path: dist
+      - name: Fetch the stock recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir stock
+          gh release download "$STOCK_TAG" --pattern "$STOCK_ASSET" --dir stock
+          echo "$STOCK_ARCHIVE_SHA256  stock/$STOCK_ASSET" | sha256sum --check
+          xz -dc "stock/$STOCK_ASSET" > stock/recovery.img
+          echo "$STOCK_RECOVERY_SHA256  stock/recovery.img" | sha256sum --check
+      - name: Pack the debug recovery
+        id: pack
+        env:
+          KERNEL_KIND: ${{ matrix.kernel }}
+          RAMDISK_KIND: ${{ matrix.ramdisk }}
+        run: |
+          chmod +x tools/skyward tools/skyward-pack
+          name="skyward-j716f-debug-${KERNEL_KIND}-${RAMDISK_KIND}-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          mkdir out
+          args=(recovery --stock stock/recovery.img \
+            --binary tools/skyward --system-init tools/system-init --config devices/j716f.toml \
+            --add 'lib/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
+            --add 'lib/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
+            --add 'system/etc/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
+            --add 'system/etc/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
+            --add 'system/etc/init/j716f-debug.rc=j716f/debug-adb.rc' \
+            --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt)
+          if [ "$KERNEL_KIND" = custom ]; then
+            args+=(--kernel dist/Image)
+            verify_kernel=dist/Image
+          else
+            verify_kernel=stock
+          fi
+          if [ "$RAMDISK_KIND" = full ]; then
+            args+=(--font resources/fonts/MiSansVF.ttf)
+          else
+            args+=(--font resources/fonts/KirkMono-Regular.ttf)
+          fi
+          args+=(--out "out/$name.img")
+          tools/skyward-pack "${args[@]}"
+          python3 j716f/verify_image.py "out/$name.img" "$verify_kernel" stock/recovery.img debug
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: out/${{ steps.pack.outputs.name }}.img
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

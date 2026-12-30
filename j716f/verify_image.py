@@ -51,14 +51,23 @@ def newc_entries(blob):
 
 def main():
     image, kernel, stock = (Path(p) for p in sys.argv[1:4])
+    debug = sys.argv[4] == "debug" if len(sys.argv) > 4 else False
     raw = image.read_bytes()
     stock_raw = stock.read_bytes()
-    kernel_raw = kernel.read_bytes()
 
     if len(stock_raw) != PARTITION:
         fail(f"the stock recovery is {len(stock_raw)} bytes, not {PARTITION}")
     if hashlib.sha256(stock_raw).hexdigest() != STOCK_RECOVERY_SHA256:
         fail("the stock recovery is not the ZUI 15.0.485 one")
+    sks = struct.unpack_from("<I", stock_raw, 8)[0]
+    if kernel.name == "stock":
+        # A debug variant that keeps the stock recovery's kernel: what it
+        # should equal is the kernel the stock image carries.
+        kernel_raw = stock_raw[PAGE:PAGE + sks]
+        kernel_is_stock = True
+    else:
+        kernel_raw = kernel.read_bytes()
+        kernel_is_stock = False
     if len(raw) != PARTITION:
         fail(f"the image is {len(raw)} bytes, not the {PARTITION}-byte partition")
 
@@ -87,8 +96,8 @@ def main():
     if rdoff != dtbo_at:
         fail(f"the header points at the recovery DTBO at {rdoff}, not {dtbo_at}")
     if got_kernel != kernel_raw:
-        fail("the kernel is not the one built from 4.19.325-5.15bpf")
-    if b"Linux version 4.19.325-perf" not in got_kernel:
+        fail("the kernel is not the expected one")
+    if not kernel_is_stock and b"Linux version 4.19.325-perf" not in got_kernel:
         fail("the kernel does not name 4.19.325-perf")
 
     # The recovery DTBO and the DTB are the stock recovery's own.
@@ -158,6 +167,12 @@ def main():
         mode, data = entries[f"system/bin/{command}"]
         if not (mode & 0o170000 == 0o120000 and data == b"recovery"):
             fail(f"system/bin/{command} is not a link to recovery")
+    if debug:
+        name = "system/etc/init/j716f-debug.rc"
+        if name not in entries:
+            fail(f"{name} is not in the ramdisk")
+        if entries[name][1] != Path("j716f/debug-adb.rc").read_bytes():
+            fail(f"{name} is not the debug script")
 
     print(f"OK: {image} ({len(raw)} bytes, kernel {ks}, ramdisk {rs}, dtbo {rdts}, dtb {dts})")
     print(f"sha256 {hashlib.sha256(raw).hexdigest()}")

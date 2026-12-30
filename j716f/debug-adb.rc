@@ -1,0 +1,5 @@
+# Bring ADB up by itself. The recovery service normally asks init for it,
+# but a service that fails before that would otherwise leave no shell.
+on boot
+    setprop sys.usb.controller ${ro.boot.usbcontroller}
+    setprop sys.usb.config adb
