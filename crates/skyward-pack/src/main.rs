@@ -261,7 +261,7 @@ fn main() -> Result<()> {
                 .find(paths::PROP_DEFAULT)
                 .with_context(|| format!("{} is not in the ramdisk", paths::PROP_DEFAULT))?
                 .data;
-            let mut props = without(&without(stock_props, &BUILD_VERSION), &ROTATION_PROPERTIES);
+            let mut props = without(stock_props, &BUILD_VERSION);
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
             rd.replace(paths::PROP_DEFAULT, props)?;
             img.ramdisk = if gzip {
@@ -360,15 +360,6 @@ fn partition_size(stock: &Path) -> Result<usize> {
 /// fill in from the installed system once it has that mounted.
 const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.security_patch", "ro.vendor.build.security_patch"];
 
-/// A recovery draws its own surface and follows the panel itself; a
-/// SurfaceFlinger display rotation left in a TWRP or stock ramdisk would
-/// rotate the display and touch a second time against the kernel mapping.
-const ROTATION_PROPERTIES: [&str; 3] = [
-    "ro.surface_flinger.primary_display_orientation",
-    "ro.minui.default_rotation",
-    "ro.sf.hwrotation",
-];
-
 /// The scheduling profiles a recovery's programs look up by name. A
 /// recovery's cgroup setup mounts no controllers, so of all a system's
 /// profiles do, only the timer slack applies here.
@@ -439,17 +430,6 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
         assert!(text.contains("ro.build.version.release_or_codename=13"), "a longer name is left alone");
         assert!(text.contains("ro.vendor.build.security_patch_level=1"), "a longer name is left alone");
         assert!(text.contains("ro.build.id=TQ") && text.contains("ro.product.name=ishtar"));
-    }
-
-    #[test]
-    fn a_recovery_does_not_carry_a_display_rotation() {
-        let props = b"ro.surface_flinger.primary_display_orientation=ORIENTATION_270\nro.minui.default_rotation=90\nro.sf.hwrotation=270\nro.sf.lcd_density=320\n";
-        let out = without(props, &ROTATION_PROPERTIES);
-        let text = String::from_utf8(out).expect("property files are text");
-        assert!(!text.contains("primary_display_orientation"));
-        assert!(!text.contains("default_rotation"));
-        assert!(!text.contains("hwrotation"));
-        assert!(text.contains("ro.sf.lcd_density=320"));
     }
 
     #[test]

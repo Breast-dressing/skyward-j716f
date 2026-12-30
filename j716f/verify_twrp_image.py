@@ -225,14 +225,9 @@ def main():
     props = entries["prop.default"][1]
     if b"ro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n" not in props:
         fail("the ramdisk does not carry Skyward's properties")
+    if b"ro.surface_flinger.primary_display_orientation=ORIENTATION_270" not in props:
+        fail("the display orientation property was removed")
     if clean:
-        for key in (
-            b"ro.surface_flinger.primary_display_orientation",
-            b"ro.minui.default_rotation",
-            b"ro.sf.hwrotation",
-        ):
-            if key in props:
-                fail(f"{key.decode()} is still in the recovery's properties")
         if b"goodix,swap-axis" in s["dtbo"] or b"goodix,x2x" in s["dtbo"]:
             fail("the recovery DTBO still carries a Goodix axis mapping")
         for name in (
