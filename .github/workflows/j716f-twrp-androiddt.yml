@@ -1,0 +1,166 @@
+name: J716F TWRP base Android DT
+
+# The TWRP 3.7.0_12 recovery ramdisk, its init and services, and the
+# 4.19.325 kernel, but with the DTB, recovery DTBO and command line of the
+# installed Android boot image. The 4.19.325 Goodix driver already applies
+# the landscape-panel mapping; recovery adds no touch rotation of its own.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KERNEL_SHA: cb79bc04f0c65a608ad25e0a08f8fe68818fd0d1
+  TWRP_TAG: reference-twrp-j716f-3.7.0_12
+  TWRP_ASSET: TWRP-J716F-3.7.0_12-recovery.img
+  TWRP_SHA256: 71e13a215a9b2a7ab42f9bc68598dd08154273bd4589e290f480ef3da53bb4f6
+  ANDROID_DT_TAG: reference-j716f-android-dt
+  ANDROID_DTB_ASSET: J716F-stock-boot.dtb
+  ANDROID_DTB_SHA256: d6d6ca33a78a082f59581d87520af56ce27f9ee3bf099b9a76a94b7c48a34c50
+  ANDROID_DTBO_ASSET: J716F-LOS24-dtbo.img
+  ANDROID_DTBO_SHA256: 5ca52ac3dc380dc4ef3dffa3c2a3926d44bc64c32dde03bcfaa2216337a67bbe
+  ANDROID_CMDLINE_ASSET: J716F-stock-boot-cmdline.txt
+  ANDROID_CMDLINE_SHA256: cc3d930586462b583f28e15290317c0b182e962a07e3e9a43b753e2126efec6b
+
+jobs:
+  tools:
+    name: Build Skyward and the packer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Build the recovery service for the phone
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+      - name: Build the second system's first program, static
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
+      - name: Build the packer
+        run: cargo build --locked --release -p skyward-pack
+      - name: Gather them
+        run: |
+          mkdir tools
+          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
+          cp target/system-init/aarch64-linux-android/release/system-init tools/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tools
+          path: tools/
+          if-no-files-found: error
+          retention-days: 1
+
+  kernel:
+    name: Build the 4.19.325-5.15bpf kernel
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: Breast-dressing/sm8250
+          ref: cb79bc04f0c65a608ad25e0a08f8fe68818fd0d1
+          path: kernel
+          fetch-depth: 1
+      - name: Use a cached build of this kernel
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: dist
+          key: j716f-kernel-${{ env.KERNEL_SHA }}
+      - name: Build the kernel
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash ci/build-kernel.sh kernel "$GITHUB_WORKSPACE/dist"
+      - name: Check the kernel
+        run: |
+          test -f dist/Image
+          (cd dist && sha256sum -c SHA256SUMS)
+          grep -aFq 'Linux version 4.19.325-perf' dist/Image
+          cat dist/kernelrelease dist/revision
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  pack:
+    name: Pack Android-DT recovery with ${{ matrix.cmdline }} cmdline
+    needs: [tools, kernel]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cmdline: [stock, twrp]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools
+          path: tools
+      - uses: actions/download-artifact@v8
+        with:
+          name: kernel
+          path: dist
+      - name: Fetch the TWRP and Android DT references
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir twrp android-dt
+          gh release download "$TWRP_TAG" --pattern "$TWRP_ASSET" --dir twrp
+          echo "$TWRP_SHA256  twrp/$TWRP_ASSET" | sha256sum --check
+          for asset in "$ANDROID_DTB_ASSET" "$ANDROID_DTBO_ASSET" "$ANDROID_CMDLINE_ASSET"; do
+            gh release download "$ANDROID_DT_TAG" --pattern "$asset" --dir android-dt
+          done
+          echo "$ANDROID_DTB_SHA256  android-dt/$ANDROID_DTB_ASSET" | sha256sum --check
+          echo "$ANDROID_DTBO_SHA256  android-dt/$ANDROID_DTBO_ASSET" | sha256sum --check
+          echo "$ANDROID_CMDLINE_SHA256  android-dt/$ANDROID_CMDLINE_ASSET" | sha256sum --check
+      - name: Make the UI typeface small
+        run: |
+          python3 -m pip install --break-system-packages --quiet fonttools
+          mkdir -p out
+          python3 j716f/subset_font.py out/MiSansVF-subset.ttf
+      - name: Pack the Android-DT TWRP-base recovery
+        id: pack
+        env:
+          CMDLINE_KIND: ${{ matrix.cmdline }}
+        run: |
+          chmod +x tools/skyward tools/skyward-pack
+          base="twrp/$TWRP_ASSET"
+          stock_cmdline=$(cat "android-dt/$ANDROID_CMDLINE_ASSET")
+          twrp_cmdline=$(python3 - <<'PY'
+          b = open("twrp/TWRP-J716F-3.7.0_12-recovery.img", "rb").read()
+          print(b[64:64 + 512].split(b"\0")[0].decode() + " androidboot.selinux=permissive")
+          PY
+          )
+          if [ "$CMDLINE_KIND" = stock ]; then
+            cmdline="$stock_cmdline"
+          else
+            cmdline="$twrp_cmdline"
+          fi
+          printf '%s' "$cmdline" > out/expected-cmdline.txt
+          name="skyward-j716f-twrpbase-androiddt-${CMDLINE_KIND}-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          args=(recovery --stock "$base" --binary tools/skyward --system-init tools/system-init \
+            --config devices/j716f.toml \
+            --add 'lib/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
+            --add 'lib/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
+            --add 'system/etc/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
+            --add 'system/etc/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
+            --add 'system/etc/init/j716f-debug.rc=j716f/debug-adb.rc' \
+            --font out/MiSansVF-subset.ttf --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt \
+            --allow-custom-base --no-mtp-rc --no-footer --partition-size 104857600 \
+            --dtb "android-dt/$ANDROID_DTB_ASSET" --dtbo "android-dt/$ANDROID_DTBO_ASSET" \
+            --cmdline "$cmdline" --kernel dist/Image)
+          args+=(--out "out/$name.img")
+          tools/skyward-pack "${args[@]}"
+          python3 j716f/verify_twrp_image.py "out/$name.img" dist/Image "$base" tools/skyward debug \
+            --dtb "android-dt/$ANDROID_DTB_ASSET" --dtbo "android-dt/$ANDROID_DTBO_ASSET" \
+            --cmdline-file out/expected-cmdline.txt
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: out/${{ steps.pack.outputs.name }}.img
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

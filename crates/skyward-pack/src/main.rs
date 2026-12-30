@@ -83,6 +83,14 @@ enum Cmd {
         /// absent. Only a version 2 header can be changed this way.
         #[arg(long)]
         cmdline: Option<String>,
+        /// Replace the base image's DTB with this one, such as the boot
+        /// image's DTB, keeping the rest of the base's header.
+        #[arg(long)]
+        dtb: Option<PathBuf>,
+        /// Replace the base image's recovery DTBO with this one, such as the
+        /// boot DTBO table. The bootloader applies it to the DTB.
+        #[arg(long)]
+        dtbo: Option<PathBuf>,
         /// The partition's size in bytes when the stock image is not the
         /// whole partition, such as a TWRP recovery image with no AVB footer.
         #[arg(long = "partition-size")]
@@ -167,6 +175,8 @@ fn main() -> Result<()> {
             mono_license,
             add,
             cmdline,
+            dtb,
+            dtbo,
             partition_size_override,
             allow_custom_base,
             no_mtp_rc,
@@ -195,6 +205,12 @@ fn main() -> Result<()> {
             skyward_config::DeviceConfig::load(&config)?;
             if let Some(kernel) = &kernel {
                 img.kernel = read(kernel)?;
+            }
+            if let Some(dtb) = &dtb {
+                img.dtb = read(dtb)?;
+            }
+            if let Some(dtbo) = &dtbo {
+                img.recovery_dtbo = read(dtbo)?;
             }
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Check a Skyward recovery built on the working J716F TWRP 3.7.0_12 image.
 
-The base keeps its version 2 header, kernel, recovery DTBO and DTB; Skyward
+The base keeps its version 2 header and kernel; its recovery DTBO and DTB
+are the TWRP base's unless --dtbo/--dtb name the boot image's, which is
+how the kernel-layer touch configuration replaces the recovery's. Skyward
 replaces TWRP's recovery program and adds its own files. The image ends in
 zeros, as TWRP's own image does, and fills the 100 MiB recovery partition.
 """
@@ -84,9 +86,34 @@ def sections(raw):
 
 def main():
     if len(sys.argv) < 5:
-        fail("usage: verify_twrp_image.py IMAGE KERNEL TWRP_BASE SKYWARD_BINARY [debug]")
-    image, kernel_arg, base, skyward = (Path(p) for p in sys.argv[1:5])
-    debug = len(sys.argv) > 5 and sys.argv[5] == "debug"
+        fail("usage: verify_twrp_image.py IMAGE KERNEL TWRP_BASE SKYWARD_BINARY [debug] [--dtb FILE] [--dtbo FILE] [--cmdline-file FILE]")
+    positional = []
+    debug = False
+    dtb_file = dtbo_file = cmdline_file = None
+    at = 1
+    while at < len(sys.argv):
+        arg = sys.argv[at]
+        if arg == "debug":
+            debug = True
+            at += 1
+        elif arg in ("--dtb", "--dtbo", "--cmdline-file"):
+            if at + 1 >= len(sys.argv):
+                fail(f"{arg} needs a file")
+            if arg == "--dtb":
+                dtb_file = Path(sys.argv[at + 1])
+            elif arg == "--dtbo":
+                dtbo_file = Path(sys.argv[at + 1])
+            else:
+                cmdline_file = Path(sys.argv[at + 1])
+            at += 2
+        elif arg.startswith("--"):
+            fail(f"unknown option {arg}")
+        else:
+            positional.append(arg)
+            at += 1
+    if len(positional) != 4:
+        fail("usage: verify_twrp_image.py IMAGE KERNEL TWRP_BASE SKYWARD_BINARY [debug] [--dtb FILE] [--dtbo FILE] [--cmdline-file FILE]")
+    image, kernel_arg, base, skyward = (Path(p) for p in positional)
     raw = image.read_bytes()
     base_raw = base.read_bytes()
     skyward_raw = skyward.read_bytes()
@@ -112,16 +139,22 @@ def main():
         fail("the custom kernel does not name 4.19.325-perf")
     if not custom_kernel and TWRP_KERNEL not in s["kernel"]:
         fail("the TWRP kernel does not name 4.19.157-perf")
-    if s["dtbo"] != b["dtbo"]:
-        fail("the recovery DTBO is not the TWRP base's")
-    if s["dtb"] != b["dtb"]:
-        fail("the DTB is not the TWRP base's")
+    expected_dtbo = dtbo_file.read_bytes() if dtbo_file else b["dtbo"]
+    expected_dtb = dtb_file.read_bytes() if dtb_file else b["dtb"]
+    if s["dtbo"] != expected_dtbo:
+        fail("the recovery DTBO is not the expected one")
+    if s["dtb"] != expected_dtb:
+        fail("the DTB is not the expected one")
     if s["second"]:
         fail("the second bootloader is not empty")
 
     base_cmdline = base_raw[64:64 + 512].split(b"\0")[0].decode()
     got_cmdline = raw[64:64 + 512].split(b"\0")[0].decode()
-    if not got_cmdline.startswith(base_cmdline):
+    if cmdline_file:
+        expected_cmdline = cmdline_file.read_text(encoding="utf-8").strip()
+        if got_cmdline != expected_cmdline:
+            fail("the command line is not the expected one")
+    elif not got_cmdline.startswith(base_cmdline):
         fail("the command line is not the TWRP base's")
     if "androidboot.selinux=permissive" not in got_cmdline:
         fail("the command line does not make SELinux permissive")
