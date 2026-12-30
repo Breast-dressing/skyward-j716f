@@ -61,13 +61,19 @@ fetch() {
 fetch "https://github.com/LineageOS/android_hardware_interfaces/archive/refs/heads/lineage-20.0.tar.gz" "$work/hw.tar.gz"
 fetch "https://github.com/LineageOS/android_system_libhidl/archive/refs/heads/lineage-20.0.tar.gz" "$work/hidl.tar.gz"
 fetch "https://github.com/LineageOS/android_system_core/archive/refs/heads/lineage-20.0.tar.gz" "$work/core.tar.gz"
+fetch "https://github.com/LineageOS/android_external_libcxx/archive/refs/heads/lineage-20.0.tar.gz" "$work/libcxx.tar.gz"
+fetch "https://github.com/LineageOS/android_external_libcxxabi/archive/refs/heads/lineage-20.0.tar.gz" "$work/libcxxabi.tar.gz"
 tar -xzf "$work/hw.tar.gz" -C "$sources"
 tar -xzf "$work/hidl.tar.gz" -C "$sources"
 tar -xzf "$work/core.tar.gz" -C "$sources"
+tar -xzf "$work/libcxx.tar.gz" -C "$sources"
+tar -xzf "$work/libcxxabi.tar.gz" -C "$sources"
 hw=$(find "$sources" -maxdepth 1 -type d -name 'android_hardware_interfaces-*' | head -1)
 hidl=$(find "$sources" -maxdepth 1 -type d -name 'android_system_libhidl-*' | head -1)
 core=$(find "$sources" -maxdepth 1 -type d -name 'android_system_core-*' | head -1)
-if [ -z "$hw" ] || [ -z "$hidl" ] || [ -z "$core" ]; then
+libcxx=$(find "$sources" -maxdepth 1 -type d -name 'android_external_libcxx-*' | head -1)
+libcxxabi=$(find "$sources" -maxdepth 1 -type d -name 'android_external_libcxxabi-*' | head -1)
+if [ -z "$hw" ] || [ -z "$hidl" ] || [ -z "$core" ] || [ -z "$libcxx" ] || [ -z "$libcxxabi" ]; then
     echo "source downloads did not unpack as expected" >&2
     exit 1
 fi
@@ -98,7 +104,18 @@ includes=(
     -I"$core/libutils/include"
 )
 
+# The TWRP libraries were built against the platform libc++ (std::__1);
+# NDK's libc++ uses std::__ndk1.  Compile with the platform C++ headers and
+# link TWRP's libc++, or every C++ symbol crossing into the HIDL libraries
+# would be missing.
+cxx_flags=(
+    -nostdinc++
+    -I"$libcxx/include/c++/v1"
+    -I"$libcxxabi/include"
+)
+
 "$cxx" -std=c++17 -O2 -fPIC -shared \
+    "${cxx_flags[@]}" \
     -Wl,-soname,libj716f_keymaster_hidl.so \
     -Wl,--allow-shlib-undefined \
     "${includes[@]}" \
