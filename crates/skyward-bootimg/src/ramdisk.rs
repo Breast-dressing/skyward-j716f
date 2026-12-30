@@ -179,11 +179,11 @@ impl Ramdisk {
     /// otherwise a root-owned link is added, creating missing parent
     /// directories.
     pub fn link(&mut self, name: &str, target: &str) -> Result<()> {
-        if let Some(e) = self.entries.iter_mut().find(|e| e.name == name) {
-            if e.mode & S_IFMT == S_IFLNK {
-                e.data = target.as_bytes().to_vec();
-                return Ok(());
-            }
+        if let Some(e) = self.entries.iter_mut().find(|e| e.name == name)
+            && e.mode & S_IFMT == S_IFLNK
+        {
+            e.data = target.as_bytes().to_vec();
+            return Ok(());
         }
         // A TWRP recovery carries programs of its own where the commands go,
         // avbctl and resetprop among them. The commands are Skyward's, so the

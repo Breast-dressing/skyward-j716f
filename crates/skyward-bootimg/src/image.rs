@@ -81,7 +81,7 @@ impl BootImage {
             Header::V0(header) => {
                 let mut line = [0u8; 512 + 1024];
                 line[..bytes.len()].copy_from_slice(bytes);
-                header.cmdline = Box::new(line);
+                *header.cmdline = line;
                 Ok(())
             }
             _ => bail!("only a version 2 boot image carries the command line this packer sets"),
