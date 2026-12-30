@@ -101,6 +101,7 @@ LD_LIBRARY_PATH="$host_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$work/hidl-ge
     -r android.hardware:"$hw" \
     -r android.hidl:"$hidl/transport" \
     android.hidl.base@1.0 \
+    android.hidl.manager@1.0 \
     android.hardware.keymaster@3.0 \
     android.hardware.keymaster@4.0 \
     android.hardware.keymaster@4.1
