@@ -169,6 +169,7 @@ jobs:
             --remove system/lib64/libminuitwrp.so --remove system/lib64/libtwrpdigest.so \
             --remove system/lib64/libtwrpmtp-ffs.so \
             --remove init.recovery.service.rc \
+            --remove init.recovery.qcom_decrypt.rc --remove init.recovery.qcom_decrypt.fbe.rc \
             --remove vendor/firmware/goodix_firmware.bin --remove vendor/firmware/goodix_cfg_group.bin \
             --add 'lib/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
             --add 'lib/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
@@ -178,6 +179,8 @@ jobs:
             --add 'vendor/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
             --add 'system/etc/init/j716f-debug.rc=j716f/debug-adb.rc' \
             --add 'system/lib64/libj716f_keymaster_hidl.so=tools/libj716f_keymaster_hidl.so' \
+            --add 'init.recovery.qcom_decrypt.rc=j716f/init.recovery.qcom_decrypt.rc' \
+            --add 'init.recovery.qcom_decrypt.fbe.rc=j716f/init.recovery.qcom_decrypt.fbe.rc' \
             --add 'init.recovery.service.rc=j716f/init.recovery.service.rc' \
             --prop skyward.force_adb=1 \
             --font out/MiSansVF-subset.ttf --mono resources/fonts/KirkMono-Regular.ttf \
