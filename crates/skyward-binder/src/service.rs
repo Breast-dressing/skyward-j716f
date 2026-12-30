@@ -5,7 +5,6 @@
 use crate::parcel::Parcel;
 #[cfg(target_os = "android")]
 use crate::status;
-#[cfg(target_os = "android")]
 use anyhow::{Context, Result};
 
 /// The directory every program registers with and looks things up in.
@@ -75,6 +74,15 @@ fn methods(binder: &crate::driver::Binder) -> Result<Methods> {
             }
         }
     }
+    let sdk = skyward_sys::prop(SDK).with_context(|| format!("the recovery says no {SDK}"))?;
+    Ok(methods_of(sdk.parse().with_context(|| format!("{SDK} is {sdk:?}"))?))
+}
+
+/// The numbering a host build would use; the phone's directory is asked
+/// directly above, because a recovery's own property file need not name
+/// the libbinder it really carries.
+#[cfg(not(target_os = "android"))]
+fn methods() -> Result<Methods> {
     let sdk = skyward_sys::prop(SDK).with_context(|| format!("the recovery says no {SDK}"))?;
     Ok(methods_of(sdk.parse().with_context(|| format!("{SDK} is {sdk:?}"))?))
 }
