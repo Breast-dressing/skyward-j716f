@@ -25,8 +25,8 @@
 
 using android::hardware::hidl_vec;
 using android::sp;
-using KMV4 = android::hardware::keymaster::V4_0;
-using KMV41 = android::hardware::keymaster::V4_1;
+namespace KMV4 = ::android::hardware::keymaster::V4_0;
+namespace KMV41 = ::android::hardware::keymaster::V4_1;
 
 namespace {
 
