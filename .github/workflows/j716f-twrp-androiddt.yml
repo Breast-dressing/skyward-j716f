@@ -18,8 +18,8 @@ env:
   ANDROID_DT_TAG: reference-j716f-android-dt
   ANDROID_DTB_ASSET: J716F-stock-boot.dtb
   ANDROID_DTB_SHA256: d6d6ca33a78a082f59581d87520af56ce27f9ee3bf099b9a76a94b7c48a34c50
-  ANDROID_DTBO_ASSET: J716F-LOS24-dtbo.img
-  ANDROID_DTBO_SHA256: 5ca52ac3dc380dc4ef3dffa3c2a3926d44bc64c32dde03bcfaa2216337a67bbe
+  ANDROID_DTBO_ASSET: J716F-LOS24-dtbo-no-gt738x-axes.img
+  ANDROID_DTBO_SHA256: 9077a434ebfef6644ea057b9f40d404b7066154ab4ace829a5efc4092471ce1a
   ANDROID_CMDLINE_ASSET: J716F-stock-boot-cmdline.txt
   ANDROID_CMDLINE_SHA256: cc3d930586462b583f28e15290317c0b182e962a07e3e9a43b753e2126efec6b
 
@@ -139,13 +139,25 @@ jobs:
             cmdline="$twrp_cmdline"
           fi
           printf '%s' "$cmdline" > out/expected-cmdline.txt
-          name="skyward-j716f-twrpbase-androiddt-${CMDLINE_KIND}-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          name="skyward-j716f-twrpbase-clean-${CMDLINE_KIND}-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
           args=(recovery --stock "$base" --binary tools/skyward --system-init tools/system-init \
             --config devices/j716f.toml \
+            --remove FFiles --remove twres --remove twres/ \
+            --remove system/bin/twrp --remove system/etc/twrp.flags \
+            --remove ramdisk-files.sha256sum --remove ramdisk-files.txt \
+            --remove system/bin/me.twrp.twrpapp.apk --remove system/bin/privapp-permissions-twrpapp.xml \
+            --remove system/bin/bash_twrp-timestamp --remove system/bin/nano_twrp-timestamp \
+            --remove system/bin/tzdata_twrp-timestamp --remove twrp_ramdisk-timestamp \
+            --remove system/lib64/libexfat_twrp.so --remove system/lib64/libgpt_twrp.so \
+            --remove system/lib64/libminuitwrp.so --remove system/lib64/libtwrpdigest.so \
+            --remove system/lib64/libtwrpmtp-ffs.so \
+            --remove vendor/firmware/goodix_firmware.bin --remove vendor/firmware/goodix_cfg_group.bin \
             --add 'lib/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
             --add 'lib/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
             --add 'system/etc/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
             --add 'system/etc/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
+            --add 'vendor/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
+            --add 'vendor/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
             --add 'system/etc/init/j716f-debug.rc=j716f/debug-adb.rc' \
             --font out/MiSansVF-subset.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt \
@@ -154,7 +166,7 @@ jobs:
             --cmdline "$cmdline" --kernel dist/Image)
           args+=(--out "out/$name.img")
           tools/skyward-pack "${args[@]}"
-          python3 j716f/verify_twrp_image.py "out/$name.img" dist/Image "$base" tools/skyward debug \
+          python3 j716f/verify_twrp_image.py "out/$name.img" dist/Image "$base" tools/skyward debug clean \
             --dtb "android-dt/$ANDROID_DTB_ASSET" --dtbo "android-dt/$ANDROID_DTBO_ASSET" \
             --cmdline-file out/expected-cmdline.txt
           echo "name=$name" >> "$GITHUB_OUTPUT"

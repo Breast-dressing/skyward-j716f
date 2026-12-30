@@ -86,15 +86,19 @@ def sections(raw):
 
 def main():
     if len(sys.argv) < 5:
-        fail("usage: verify_twrp_image.py IMAGE KERNEL TWRP_BASE SKYWARD_BINARY [debug] [--dtb FILE] [--dtbo FILE] [--cmdline-file FILE]")
+        fail("usage: verify_twrp_image.py IMAGE KERNEL TWRP_BASE SKYWARD_BINARY [debug] [clean] [--dtb FILE] [--dtbo FILE] [--cmdline-file FILE]")
     positional = []
     debug = False
+    clean = False
     dtb_file = dtbo_file = cmdline_file = None
     at = 1
     while at < len(sys.argv):
         arg = sys.argv[at]
         if arg == "debug":
             debug = True
+            at += 1
+        elif arg == "clean":
+            clean = True
             at += 1
         elif arg in ("--dtb", "--dtbo", "--cmdline-file"):
             if at + 1 >= len(sys.argv):
@@ -112,7 +116,7 @@ def main():
             positional.append(arg)
             at += 1
     if len(positional) != 4:
-        fail("usage: verify_twrp_image.py IMAGE KERNEL TWRP_BASE SKYWARD_BINARY [debug] [--dtb FILE] [--dtbo FILE] [--cmdline-file FILE]")
+        fail("usage: verify_twrp_image.py IMAGE KERNEL TWRP_BASE SKYWARD_BINARY [debug] [clean] [--dtb FILE] [--dtbo FILE] [--cmdline-file FILE]")
     image, kernel_arg, base, skyward = (Path(p) for p in positional)
     raw = image.read_bytes()
     base_raw = base.read_bytes()
@@ -221,12 +225,48 @@ def main():
     props = entries["prop.default"][1]
     if b"ro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n" not in props:
         fail("the ramdisk does not carry Skyward's properties")
-    for name in (
-        "system/bin/twrp",
-        "system/etc/init/hw/init.rc",
-        "init.recovery.usb.rc",
-        "system/etc/init/servicemanager.rc",
-    ):
+    if clean:
+        for key in (
+            b"ro.surface_flinger.primary_display_orientation",
+            b"ro.minui.default_rotation",
+            b"ro.sf.hwrotation",
+        ):
+            if key in props:
+                fail(f"{key.decode()} is still in the recovery's properties")
+        if b"goodix,swap-axis" in s["dtbo"] or b"goodix,x2x" in s["dtbo"]:
+            fail("the recovery DTBO still carries a Goodix axis mapping")
+        for name in (
+            "FFiles",
+            "twres",
+            "system/bin/twrp",
+            "system/etc/twrp.flags",
+            "ramdisk-files.txt",
+            "ramdisk-files.sha256sum",
+            "system/bin/me.twrp.twrpapp.apk",
+            "system/bin/privapp-permissions-twrpapp.xml",
+            "system/bin/bash_twrp-timestamp",
+            "system/bin/nano_twrp-timestamp",
+            "system/bin/tzdata_twrp-timestamp",
+            "twrp_ramdisk-timestamp",
+            "system/lib64/libexfat_twrp.so",
+            "system/lib64/libgpt_twrp.so",
+            "system/lib64/libminuitwrp.so",
+            "system/lib64/libtwrpdigest.so",
+            "system/lib64/libtwrpmtp-ffs.so",
+        ):
+            if name in entries:
+                fail(f"{name} was not removed from the recovery")
+        if any(name.startswith("twres/") for name in entries):
+            fail("the TWRP theme is still in the recovery")
+        for name in ("vendor/firmware/goodix_firmware.bin", "vendor/firmware/goodix_cfg_group.bin"):
+            if name not in entries:
+                fail(f"{name} is not in the ramdisk")
+            if entries[name][1] != Path("j716f/firmware", Path(name).name).read_bytes():
+                fail(f"{name} is not the device's current Goodix file")
+    base_files = ("system/etc/init/hw/init.rc", "init.recovery.usb.rc", "system/etc/init/servicemanager.rc")
+    if not clean:
+        base_files = ("system/bin/twrp",) + base_files
+    for name in base_files:
         if name not in entries or entries[name][1] != base_entries[name][1]:
             fail(f"{name} is not the TWRP base's")
     if not any(name == "FFiles" or name.startswith("twres") for name in base_entries):
