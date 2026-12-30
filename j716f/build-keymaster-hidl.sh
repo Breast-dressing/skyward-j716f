@@ -89,9 +89,8 @@ LD_LIBRARY_PATH="$host_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$work/hidl-ge
 includes=(
     -I"$gen"
     -I"$hw/keymaster/4.0/support/include"
-    -I"$hidl/libhidlbase/include"
-    -I"$hidl/libhidltransport/include"
-    -I"$hidl/libhwbinder/include"
+    -I"$hidl/base/include"
+    -I"$hidl/transport/include"
 )
 
 "$cxx" -std=c++17 -O2 -fPIC -shared \
