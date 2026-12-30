@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Build the small HIDL Keymaster 4.1 bridge library used when the phone's
+# vendor still speaks Keymaster 4.1 HIDL instead of KeyMint AIDL.
+#
+# Usage: j716f/build-keymaster-hidl.sh <twrp-image> <skyward-pack> <output-dir>
+#
+# It downloads the Android 13 hardware/interfaces and libhidl sources, runs
+# the prebuilt hidl-gen from LineageOS's build-tools mirror, and compiles the
+# bridge against the HIDL client libraries that the TWRP base already ships.
+set -euo pipefail
+
+if [ "$#" -ne 3 ]; then
+    echo "usage: $0 <twrp-image> <skyward-pack> <output-dir>" >&2
+    exit 2
+fi
+
+image=$(realpath "$1")
+packer=$(realpath "$2")
+out=$(realpath -m "$3")
+ndk=${ANDROID_NDK_HOME:?ANDROID_NDK_HOME is not set}
+cxx="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang++"
+if [ ! -x "$cxx" ]; then
+    echo "missing NDK compiler $cxx" >&2
+    exit 1
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+built="$work/built"
+mkdir -p "$built" "$out"
+
+# The HIDL client libraries are on the TWRP image.  Pull the few this bridge
+# links against; the runtime image already carries them.
+libs="$work/libs"
+mkdir -p "$libs"
+for path in \
+    system/lib64/android.hardware.keymaster@4.1.so \
+    system/lib64/android.hardware.keymaster@4.0.so \
+    system/lib64/android.hardware.keymaster@3.0.so \
+    system/lib64/libhidlbase.so \
+    system/lib64/libhwbinder.so \
+    system/lib64/libutils.so \
+    system/lib64/libbase.so \
+    system/lib64/liblog.so \
+    system/lib64/libcutils.so \
+    system/lib64/libvndksupport.so \
+    system/lib64/libhardware.so \
+    system/lib64/libc++.so
+do
+    "$packer" cat "$image" "$path" > "$libs/$(basename "$path")"
+done
+
+# Android 13's hardware/interfaces and libhidl, pinned to the LineageOS 20
+# branches the TWRP base's HIDL libraries were built from.
+sources="$work/sources"
+mkdir -p "$sources"
+fetch() {
+    local url=$1 outfile=$2
+    curl -fsSL --retry 4 --retry-all-errors --max-time 180 "$url" -o "$outfile"
+}
+fetch "https://github.com/LineageOS/android_hardware_interfaces/archive/refs/heads/lineage-20.0.tar.gz" "$work/hw.tar.gz"
+fetch "https://github.com/LineageOS/android_system_libhidl/archive/refs/heads/lineage-20.0.tar.gz" "$work/hidl.tar.gz"
+tar -xzf "$work/hw.tar.gz" -C "$sources"
+tar -xzf "$work/hidl.tar.gz" -C "$sources"
+hw=$(find "$sources" -maxdepth 1 -type d -name 'android_hardware_interfaces-*' | head -1)
+hidl=$(find "$sources" -maxdepth 1 -type d -name 'android_system_libhidl-*' | head -1)
+if [ -z "$hw" ] || [ -z "$hidl" ]; then
+    echo "source downloads did not unpack as expected" >&2
+    exit 1
+fi
+
+fetch "https://github.com/LineageOS/android_prebuilts_build-tools/raw/lineage-20.0/linux-x86/bin/hidl-gen" "$work/hidl-gen"
+chmod +x "$work/hidl-gen"
+gen="$work/gen"
+mkdir -p "$gen"
+"$work/hidl-gen" -o "$gen" -L c++-headers \
+    -r android.hardware:"$hw" \
+    -r android.hidl:"$hidl/transport" \
+    android.hidl.base@1.0 \
+    android.hardware.keymaster@3.0 \
+    android.hardware.keymaster@4.0 \
+    android.hardware.keymaster@4.1
+
+# The bridge only needs the header-only tag helpers; it deliberately does not
+# link the Keymaster support libraries, whose AIDL helpers are not involved.
+includes=(
+    -I"$gen"
+    -I"$hw/keymaster/4.0/support/include"
+    -I"$hidl/libhidlbase/include"
+    -I"$hidl/libhidltransport/include"
+    -I"$hidl/libhwbinder/include"
+)
+
+"$cxx" -std=c++17 -O2 -fPIC -shared \
+    -Wl,-soname,libj716f_keymaster_hidl.so \
+    -Wl,--allow-shlib-undefined \
+    "${includes[@]}" \
+    j716f/keymaster-hidl.cpp \
+    -L"$libs" \
+    -nostdlib++ \
+    -Wl,-rpath-link,"$libs" \
+    -l:android.hardware.keymaster@4.1.so \
+    -l:android.hardware.keymaster@4.0.so \
+    -l:android.hardware.keymaster@3.0.so \
+    -lhidlbase -lutils -lbase -llog -lcutils -lhwbinder -lhardware \
+    -lc++ -lc -lm -ldl \
+    -o "$built/libj716f_keymaster_hidl.so"
+
+cp "$built/libj716f_keymaster_hidl.so" "$out/libj716f_keymaster_hidl.so"
+file "$out/libj716f_keymaster_hidl.so"

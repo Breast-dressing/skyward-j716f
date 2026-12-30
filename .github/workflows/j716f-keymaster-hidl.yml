@@ -1,0 +1,44 @@
+name: J716F Keymaster HIDL helper
+
+# Builds the HIDL Keymaster 4.1 bridge used by the J716F data-decryption
+# path.  This is a separate workflow only so the bridge can be compiled and
+# inspected without rebuilding the kernel and recovery image; the image
+# workflow builds the same library when it produces the recovery.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TWRP_TAG: reference-twrp-j716f-3.7.0_12
+  TWRP_ASSET: TWRP-J716F-3.7.0_12-recovery.img
+  TWRP_SHA256: 71e13a215a9b2a7ab42f9bc68598dd08154273bd4589e290f480ef3da53bb4f6
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Fetch the TWRP reference image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir twrp
+          gh release download "$TWRP_TAG" --pattern "$TWRP_ASSET" --dir twrp
+          echo "$TWRP_SHA256  twrp/$TWRP_ASSET" | sha256sum --check
+      - name: Build the host packer
+        run: cargo build --locked --release -p skyward-pack
+      - name: Build the HIDL Keymaster bridge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash j716f/build-keymaster-hidl.sh \
+            "twrp/$TWRP_ASSET" target/release/skyward-pack out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: keymaster-hidl
+          path: out/libj716f_keymaster_hidl.so
+          if-no-files-found: error
+          retention-days: 7
