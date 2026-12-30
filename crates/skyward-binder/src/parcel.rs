@@ -9,6 +9,7 @@ const HEADER: i32 = i32::from_be_bytes(*b"RECO");
 const MODERN_HEADER: i32 = 0x5359_5354;
 static MODERN_HEADER_IN_USE: AtomicBool = AtomicBool::new(false);
 
+#[cfg(target_os = "android")]
 pub(crate) fn set_modern_header(modern: bool) {
     MODERN_HEADER_IN_USE.store(modern, Ordering::Relaxed);
 }
