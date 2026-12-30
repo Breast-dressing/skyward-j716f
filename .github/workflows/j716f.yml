@@ -147,14 +147,12 @@ jobs:
           sha256sum "$NAME.img" "$NAME.zip" > "$NAME.sha256"
       - uses: actions/upload-artifact@v7
         with:
-          name: j716f
           path: out/${{ steps.pack.outputs.name }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
-          name: j716f-image
           path: out/${{ steps.pack.outputs.name }}.img
           archive: false
           if-no-files-found: error
@@ -171,8 +169,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: j716f
+          pattern: skyward-*.zip
           path: images
+          merge-multiple: true
+          skip-decompress: true
       - name: Sum the zips
         working-directory: images
         run: sha256sum -- *.zip > SHA256SUMS
