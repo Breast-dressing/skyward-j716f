@@ -71,6 +71,23 @@ impl BootImage {
         }
     }
 
+    /// Replace the command line a version 2 header carries. The bootloader
+    /// reads the first 512 bytes and the extended part after them; this
+    /// packer writes only the first and leaves the rest empty.
+    pub fn set_cmdline(&mut self, cmdline: &str) -> Result<()> {
+        let bytes = cmdline.as_bytes();
+        ensure!(bytes.len() < 512, "the command line is {} bytes, more than a boot header's first part keeps", bytes.len());
+        match &mut self.header {
+            Header::V0(header) => {
+                let mut line = [0u8; 512 + 1024];
+                line[..bytes.len()].copy_from_slice(bytes);
+                header.cmdline = Box::new(line);
+                Ok(())
+            }
+            _ => bail!("only a version 2 boot image carries the command line this packer sets"),
+        }
+    }
+
     /// The image with sizes taken from its parts. A version 4 header keeps its
     /// version but carries no boot signature; unlocked bootloaders do not ask
     /// for one.

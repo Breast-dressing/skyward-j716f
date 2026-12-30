@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 mod avb;
 mod described;
 
-use skyward_bootimg::{BootImage, Ramdisk};
+use skyward_bootimg::{is_lzma, BootImage, Ramdisk};
 
 /// Builds Skyward recovery images from a device's own stock images.
 #[derive(Parser)]
@@ -78,6 +78,26 @@ enum Cmd {
         /// already in the ramdisk is refused.
         #[arg(long = "add")]
         add: Vec<String>,
+        /// The command line the built image carries; the stock one when
+        /// absent. Only a version 2 header can be changed this way.
+        #[arg(long)]
+        cmdline: Option<String>,
+        /// The partition's size in bytes when the stock image is not the
+        /// whole partition, such as a TWRP recovery image with no AVB footer.
+        #[arg(long = "partition-size")]
+        partition_size_override: Option<usize>,
+        /// Build on a recovery that is not the stock one, such as TWRP,
+        /// whose FFiles and twres this otherwise refuses.
+        #[arg(long)]
+        allow_custom_base: bool,
+        /// Do not add the init script that offers MTP on a stock recovery;
+        /// a TWRP base carries USB rules of its own.
+        #[arg(long)]
+        no_mtp_rc: bool,
+        /// End the image in zeros instead of an unsigned AVB footer, as the
+        /// TWRP recovery image this can be built on does.
+        #[arg(long)]
+        no_footer: bool,
         #[arg(long)]
         out: PathBuf,
     },
@@ -135,15 +155,40 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, kernel, binary, system_init, config, font, mono, mono_license, add, out } => {
-            let size = partition_size(&stock)?;
+        Cmd::Recovery {
+            stock,
+            kernel,
+            binary,
+            system_init,
+            config,
+            font,
+            mono,
+            mono_license,
+            add,
+            cmdline,
+            partition_size_override,
+            allow_custom_base,
+            no_mtp_rc,
+            no_footer,
+            out,
+        } => {
+            let size = match partition_size_override {
+                Some(size) => size,
+                None => partition_size(&stock)?,
+            };
             let mut img = BootImage::read(&stock)?;
             let gzip = img.ramdisk.starts_with(&[0x1f, 0x8b]);
+            let lzma = is_lzma(&img.ramdisk);
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
-            if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
+            if !allow_custom_base
+                && let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres"))
+            {
                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
+            }
+            if let Some(cmdline) = &cmdline {
+                img.set_cmdline(cmdline)?;
             }
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
             skyward_config::DeviceConfig::load(&config)?;
@@ -168,7 +213,9 @@ fn main() -> Result<()> {
             if rd.find(paths::TASK_PROFILES).is_none() {
                 rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
             }
-            rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
+            if !no_mtp_rc {
+                rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
+            }
             for file in &add {
                 let (into, from) = file.split_once('=').with_context(|| format!("{file} is not RAMDISK_PATH=HOST_PATH"))?;
                 ensure!(!into.is_empty() && !into.starts_with('/'), "{into} is not a path in the ramdisk");
@@ -187,15 +234,27 @@ fn main() -> Result<()> {
             let mut props = without(stock_props, &BUILD_VERSION);
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
             rd.replace(paths::PROP_DEFAULT, props)?;
-            img.ramdisk = if gzip { rd.encode_gzip()? } else { rd.encode()? };
+            img.ramdisk = if gzip {
+                rd.encode_gzip()?
+            } else if lzma {
+                rd.encode_lzma()?
+            } else {
+                rd.encode()?
+            };
             let bytes = img.to_bytes()?;
-            // The bootloader holds the rollback index of each partition
-            // against the one stored on the phone: the stock recovery set
-            // the bar the built recovery has to keep up with, as an index
-            // below it is refused as a rollback even unlocked.
-            let rollback_index = avb::stock_rollback_index(&std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?)
-                .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))?;
-            write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?)
+            if no_footer {
+                ensure!(bytes.len() <= size, "a {}-byte boot image does not fit the {size}-byte partition", bytes.len());
+                let mut padded = bytes;
+                padded.resize(size, 0);
+                write(&out, &img, &padded)
+            } else {
+                // The bootloader holds the rollback index of each partition
+                // against the one stored on the phone: the stock recovery set
+                // the bar the built recovery has to keep up with, as an index
+                // below it is refused as a rollback even unlocked.
+                let rollback_index = avb::stock_rollback_index(&std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?).unwrap_or(0);
+                write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?)
+            }
         }
         Cmd::Stock { config, out } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;

@@ -1,0 +1,149 @@
+name: J716F TWRP base
+
+# Diagnostics built on the working TWRP 3.7.0_12 recovery found on the phone:
+# its init, servicemanager, keystore and USB setup stay, the recovery service
+# becomes Skyward. Run by hand; nothing here publishes a release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KERNEL_SHA: cb79bc04f0c65a608ad25e0a08f8fe68818fd0d1
+  TWRP_TAG: reference-twrp-j716f-3.7.0_12
+  TWRP_ASSET: TWRP-J716F-3.7.0_12-recovery.img
+  TWRP_SHA256: 71e13a215a9b2a7ab42f9bc68598dd08154273bd4589e290f480ef3da53bb4f6
+
+jobs:
+  tools:
+    name: Build Skyward and the packer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Build the recovery service for the phone
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+      - name: Build the second system's first program, static
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
+      - name: Build the packer
+        run: cargo build --locked --release -p skyward-pack
+      - name: Gather them
+        run: |
+          mkdir tools
+          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
+          cp target/system-init/aarch64-linux-android/release/system-init tools/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tools
+          path: tools/
+          if-no-files-found: error
+          retention-days: 1
+
+  kernel:
+    name: Build the 4.19.325-5.15bpf kernel
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: Breast-dressing/sm8250
+          ref: cb79bc04f0c65a608ad25e0a08f8fe68818fd0d1
+          path: kernel
+          fetch-depth: 1
+      - name: Use a cached build of this kernel
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: dist
+          key: j716f-kernel-${{ env.KERNEL_SHA }}
+      - name: Build the kernel
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash ci/build-kernel.sh kernel "$GITHUB_WORKSPACE/dist"
+      - name: Check the kernel
+        run: |
+          test -f dist/Image
+          (cd dist && sha256sum -c SHA256SUMS)
+          grep -aFq 'Linux version 4.19.325-perf' dist/Image
+          cat dist/kernelrelease dist/revision
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  pack:
+    name: Pack TWRP base with ${{ matrix.kernel }} kernel
+    needs: [tools, kernel]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [twrp, custom]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools
+          path: tools
+      - uses: actions/download-artifact@v8
+        with:
+          name: kernel
+          path: dist
+      - name: Fetch the TWRP reference image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir twrp
+          gh release download "$TWRP_TAG" --pattern "$TWRP_ASSET" --dir twrp
+          echo "$TWRP_SHA256  twrp/$TWRP_ASSET" | sha256sum --check
+      - name: Make the UI typeface small
+        run: |
+          python3 -m pip install --break-system-packages --quiet fonttools
+          mkdir -p out
+          python3 j716f/subset_font.py out/MiSansVF-subset.ttf
+      - name: Pack the TWRP-base recovery
+        id: pack
+        env:
+          KERNEL_KIND: ${{ matrix.kernel }}
+        run: |
+          chmod +x tools/skyward tools/skyward-pack
+          base="twrp/$TWRP_ASSET"
+          cmdline=$(python3 - <<'PY'
+          import struct
+          b = open("twrp/TWRP-J716F-3.7.0_12-recovery.img", "rb").read()
+          print(b[64:64 + 512].split(b"\0")[0].decode() + " androidboot.selinux=permissive")
+          PY
+          )
+          name="skyward-j716f-twrpbase-${KERNEL_KIND}-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          args=(recovery --stock "$base" --binary tools/skyward --system-init tools/system-init \
+            --config devices/j716f.toml \
+            --add 'lib/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
+            --add 'lib/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
+            --add 'system/etc/firmware/goodix_firmware.bin=j716f/firmware/goodix_firmware.bin' \
+            --add 'system/etc/firmware/goodix_cfg_group.bin=j716f/firmware/goodix_cfg_group.bin' \
+            --add 'system/etc/init/j716f-debug.rc=j716f/debug-adb.rc' \
+            --font out/MiSansVF-subset.ttf --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt \
+            --allow-custom-base --no-mtp-rc --no-footer --partition-size 104857600 \
+            --cmdline "$cmdline")
+          if [ "$KERNEL_KIND" = custom ]; then
+            args+=(--kernel dist/Image)
+            verify_kernel=dist/Image
+          else
+            verify_kernel=twrp
+          fi
+          args+=(--out "out/$name.img")
+          tools/skyward-pack "${args[@]}"
+          python3 j716f/verify_twrp_image.py "out/$name.img" "$verify_kernel" "$base" tools/skyward debug
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: out/${{ steps.pack.outputs.name }}.img
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

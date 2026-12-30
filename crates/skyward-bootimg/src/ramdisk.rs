@@ -49,13 +49,15 @@ pub struct Ramdisk {
 }
 
 impl Ramdisk {
-    /// Unpack an LZ4 (legacy framing) compressed newc archive, as Android
-    /// boot images of recent releases carry, or a gzip one, as those of
-    /// older releases do.
+    /// Unpack an LZMA-only compressed newc archive, as TWRP carries on this
+    /// phone, an LZ4 (legacy framing) one, as Android boot images of
+    /// recent releases carry, or a gzip one, as those of older releases do.
     pub fn decode(compressed: &[u8]) -> Result<Self> {
         let mut cpio = Vec::new();
         if compressed.starts_with(&[0x1f, 0x8b]) {
             flate2::read::MultiGzDecoder::new(compressed).read_to_end(&mut cpio).context("gzip decode")?;
+        } else if is_lzma(compressed) {
+            cpio = xz_tool(compressed, &["-dc"]).context("lzma decode")?;
         } else {
             lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
         }
@@ -99,6 +101,14 @@ impl Ramdisk {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
         gz.write_all(&self.archive()?).context("gzip the ramdisk")?;
         gz.finish().context("gzip the ramdisk")
+    }
+
+    /// Pack as a newc archive compressed with LZMA alone, the framing the
+    /// TWRP recovery image this is built on carries its ramdisk in. The
+    /// dictionary stays at the 8 MiB that framing had there, which the
+    /// kernel's initramfs unpacker handles besides the larger ones.
+    pub fn encode_lzma(&self) -> Result<Vec<u8>> {
+        xz_tool(&self.archive()?, &["--format=lzma", "-6", "-e", "-c"]).context("lzma encode")
     }
 
     /// Pack as a newc archive, uncompressed.
@@ -169,14 +179,17 @@ impl Ramdisk {
     /// otherwise a root-owned link is added, creating missing parent
     /// directories.
     pub fn link(&mut self, name: &str, target: &str) -> Result<()> {
-        match self.entries.iter_mut().find(|e| e.name == name) {
-            Some(e) if e.mode & S_IFMT == S_IFLNK => {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.name == name) {
+            if e.mode & S_IFMT == S_IFLNK {
                 e.data = target.as_bytes().to_vec();
-                Ok(())
+                return Ok(());
             }
-            Some(_) => bail!("{name} is in the ramdisk and is not a link"),
-            None => self.insert(name, S_IFLNK | LINK_MODE, target.as_bytes().to_vec()),
         }
+        // A TWRP recovery carries programs of its own where the commands go,
+        // avbctl and resetprop among them. The commands are Skyward's, so the
+        // program gives way.
+        self.entries.retain(|e| e.name != name);
+        self.insert(name, S_IFLNK | LINK_MODE, target.as_bytes().to_vec())
     }
 
     fn insert(&mut self, name: &str, mode: u32, data: Vec<u8>) -> Result<()> {
@@ -289,6 +302,35 @@ pub fn lz4_legacy(input: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Whether `compressed` starts with an LZMA-alone header, the framing
+/// TWRP uses for its ramdisk. The first five bytes are the properties and
+/// the dictionary size, which is a power of two for every codec level.
+pub fn is_lzma(compressed: &[u8]) -> bool {
+    if compressed.len() < 13 {
+        return false;
+    }
+    let dict = u32::from_le_bytes(compressed[1..5].try_into().expect("four bytes"));
+    compressed[0] <= 224 && dict >= 4096 && dict.is_power_of_two()
+}
+
+fn xz_tool(input: &[u8], args: &[&str]) -> Result<Vec<u8>> {
+    let mut child = Command::new("xz")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("run xz (install it, e.g. `apt-get install xz-utils`)")?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let out = child.wait_with_output().context("xz")?;
+    writer.join().expect("xz writer thread").context("feed xz")?;
+    if !out.status.success() {
+        bail!("xz exited with {}", out.status);
+    }
+    Ok(out.stdout)
+}
+
 fn lz4_tool(input: &[u8]) -> Result<Vec<u8>> {
     let mut child = Command::new("lz4")
         .args(["-l", "-12", "--favor-decSpeed", "-c"])
@@ -381,7 +423,8 @@ mod tests {
         assert_eq!((zstd.mode, zstd.data.as_slice()), (S_IFLNK | LINK_MODE, b"recovery".as_slice()));
         assert_eq!((zstd.uid, zstd.gid, zstd.nlink), (0, 0, 1));
         assert!(back.find("sbin").is_some_and(Entry::is_dir), "a missing folder is made");
-        assert!(rd.link("system/bin/recovery", "zstd").is_err(), "a file is no link to point anew");
+        rd.link("system/bin/recovery", "zstd").unwrap();
+        assert_eq!(rd.find("system/bin/recovery").unwrap().data.as_slice(), b"zstd", "a program in the file's place gives way");
         assert!(rd.link("system/bin/recovery/7za", "recovery").is_err(), "a file holds no links");
     }
 
