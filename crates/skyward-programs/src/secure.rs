@@ -201,14 +201,21 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
 
     // The directory for hardware services has to be up before a HIDL
     // service registers in it.  A recovery may already run its own copy;
-    // only one this phone's scripts name is started here.
+    // only one this phone's scripts name is started here.  AIDL KeyMint is
+    // started first, as it always was, and the directory follows it.
     let older_hardware = keys_kind == Kind::Hidl || credentials_kind == Kind::Hidl || boot_kind == Kind::Hidl;
-    if let Some(directory) = phone
-        .programs
-        .iter()
-        .find(|p| older_hardware && p.name == HARDWARE_DIRECTORY && phone.carries(p))
-    {
-        start(&mut out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
+    let directory = if older_hardware {
+        phone.programs.iter().find(|p| p.name == HARDWARE_DIRECTORY && phone.carries(p))
+    } else {
+        None
+    };
+    let start_directory = |out: &mut Vec<Step>, directory: Option<&Program>| {
+        if let Some(directory) = directory {
+            start(out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
+        }
+    };
+    if keys_kind == Kind::Hidl {
+        start_directory(&mut out, directory);
     }
 
     match keys_kind {
@@ -216,6 +223,7 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
             let keys = behind(phone, "the key service", KEYS, |file| file.contains("keymint") && !file.contains("strongbox"))?;
             let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
             start(&mut out, started(phone, keys, Ready::Service(KEYS.into()), besides(phone, keys, KEYS, with_keys)));
+            start_directory(&mut out, directory);
         }
         Kind::Hidl => {
             let keys = behind(phone, "the key service", &keys_name, |file| {
